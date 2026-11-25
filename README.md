@@ -1,5 +1,22 @@
-This repository contains scripts used for data extraction, processing, and analysis related to my [Marc Rebillet Livestream website](https://justloopingaround.com/). The main functionalities include:
+# justloopingaround-scripts
 
-1. **Data Extraction**: Extract data from `XLS` tables and convert it into `JSON` format with `do_database.py`.
-2. **Data Analysis and Plotting**: Perform a short statistical analysis and generate plots to visualize the data with `do_plots.py`. The results can be seen [here](https://justloopingaround.com/statistics).
-3. **Song Downloading**: Download locally all the songs from the database with `dl_songs.py`.
+Data pipeline for my [Marc Rebillet livestream website](https://justloopingaround.com/): the song database, the JSON the site reads, the [statistics](https://justloopingaround.com/statistics) plots, and local song downloads.
+
+> **Being restructured.** The database is moving from Excel (`.xlsm`) to YAML files, one per stream, built into a single JSON for the site. The old scripts (`do_database.py`, `do_plots.py`, `dl_songs.py`) are in the git history before the "restructure into datafactory" commit.
+
+## Layout
+
+```
+src/datafactory/   Python package
+  plots.py           statistics plots
+  download.py        local song downloads
+```
+
+## Setup
+
+Requires [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv sync
+```
+

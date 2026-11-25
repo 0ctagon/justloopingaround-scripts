@@ -160,20 +160,27 @@ cython_debug/
 #.idea/
 
 
+/db
+/data
+/legacy
+/notes
+/assets
+/backlog.yaml
+/config.local.yaml
+magic*
+*.xls*
+*.json
+!/schema/*.json
 
-## CUSTOM
+/out
+/dist
+/plots
+
 *.mp3
 *.mkv
 *.webm
-*.png
-*.txt
-*.json
-*.htm
-*.xls*
 *.webm.part
-data/
-test/
-saved/
-old_scripts/
+*.png
 *.jpg
-magic*
+*.htm
+*.txt

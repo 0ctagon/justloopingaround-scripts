@@ -1,0 +1,23 @@
+[project]
+name = "datafactory"
+version = "0.1.0"
+description = "Data pipeline for justloopingaround.com: YAML stream database, JSON build, plots, deploy"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml",
+    "openpyxl",            # reading the legacy xlsm (migration)
+    "pandas",
+    "numpy",
+    "matplotlib",
+    "seaborn",
+    "plothist",
+    "yt-dlp",              # thumbnails, downloads
+    "mutagen",             # downloads: mp3 tags
+    "pydub",               # downloads: audio cuts
+    "audioop-lts; python_version >= '3.13'",  # pydub needs audioop, removed from Python 3.13
+]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"

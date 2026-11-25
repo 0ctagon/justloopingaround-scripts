@@ -1,1 +1,0 @@
-Replace `core.py` of `xlsx2hmtl` package with this version. Allows to specify a `row_range` to extract.
