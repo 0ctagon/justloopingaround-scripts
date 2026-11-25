@@ -1,4 +1,4 @@
-"""The ``datafactory`` command: check, build, plots, download, backup (SPEC §3.4)."""
+"""The ``datafactory`` command: check, build, deploy, plots, download, backup (SPEC §3.4)."""
 
 from __future__ import annotations
 
@@ -207,6 +207,101 @@ def print_diff(previous: list[dict] | None, albums: list[dict], when: dt.datetim
         print(paint("  no change", "grey"))
 
 
+# --- deploy ------------------------------------------------------------------------------
+
+
+def cmd_deploy(args) -> int:
+    from datafactory import deploy
+
+    header("deploy" + (" --uploaded" if args.uploaded else ""))
+    dist = config.ROOT / "dist"
+    if args.uploaded:
+        if not dist.is_dir():
+            raise SystemExit("no dist/ yet: run datafactory deploy first")
+        n = deploy.record_uploaded(dist)
+        print(ok(f"recorded the {n} files of dist/ as uploaded ")
+              + paint(f"({config.rel(deploy.UPLOADED)}): the next deploy lists what changes after this", "grey"))
+        return 0
+
+    settings = config.load()
+    try:
+        location = deploy.db_location(settings)
+        site = deploy.website(settings)
+    except deploy.DeployError as e:
+        raise SystemExit(str(e)) from None
+    server_copy = None
+    if args.server:
+        server_copy = args.server.expanduser().resolve()
+        if not server_copy.is_dir():
+            raise SystemExit(f"--server: not a folder: {args.server}")
+
+    streams = load_valid("deploy")
+    if streams is None:
+        return 1
+    db_json = config.OUT / "db.json"
+    albums = build.albums(streams, build.load_thumbnails(config.THUMBNAILS))
+    if not db_json.exists() or db_json.read_text(encoding="utf-8") != build.to_json(albums):
+        print(fail(f"deploy stopped: {config.rel(db_json)} is "
+                   + ("missing" if not db_json.exists() else "not what db/ builds now")
+                   + ": run datafactory build first"))
+        return 1
+    print(ok(f"{config.rel(db_json)} is up to date"))
+
+    files = deploy.site_files(site)
+    problems = deploy.stream_references(site, files, albums)
+    if problems:
+        for p in problems:
+            print(fail(p))
+        print(fail(f"deploy stopped: the website names {len(problems)} streams or songs that db/ doesn't have "
+                   f"(a stream ID is its db/ file name)"))
+        return 1
+
+    plots = sorted(config.PLOTS.glob("*.png"))
+    if not plots:
+        print(warn(f"no plots in {config.rel(config.PLOTS)}/: {deploy.STATS}/ keeps the website's images "
+                   f"(datafactory plots draws them)"))
+    try:
+        deploy.assemble(site, files, dist, location, db_json, plots)
+    except deploy.DeployError as e:
+        raise SystemExit(str(e)) from None
+    print(ok(f"wrote {config.rel(dist)}/: the website ({config.rel(site)}), the DB"
+             + (f" and {len(plots)} plots" if plots else "")))
+
+    current = deploy.snapshot(dist, skip_root=())
+    if server_copy:
+        server, against = deploy.snapshot(server_copy), f"the server copy {config.rel(server_copy)}"
+    else:
+        recorded = deploy.load_uploaded()
+        server, against = (recorded[0], f"the last upload ({recorded[1].replace('T', ' ')})") if recorded else (None, None)
+    print()
+    if server is None:
+        print(term.rule("to upload", "cyan"))
+        print(f"  everything: {len(current)} files " + paint("(no upload recorded yet; --server DIR compares with a "
+                                                         "copy of the server)", "grey"))
+        print(term.field("the DB", location, 8))
+    else:
+        changes = deploy.compare(current, server, location)
+        print(term.rule(f"to upload: compared with {against}", "cyan"))
+        if not changes.upload:
+            print(paint("  nothing: dist/ is what the server has", "grey"))
+        for i, (path, kind) in enumerate(changes.upload, 1):
+            note = paint(f"  {kind}" + (", the DB" if path == location else ""), "grey")
+            print(f"  {paint(f'{i:>3}.', 'grey')} {path}{note}")
+        if changes.gone:
+            print()
+            print(term.rule("on the server, not in dist/", "yellow"))
+            for path in changes.gone:
+                print(f"       {path}")
+            print(paint("  old files: delete them on the server once the new site works", "grey"))
+        print(paint(f"  ({changes.same} files unchanged)", "grey"))
+    print()
+    first = "Upload all of dist/ (the DB first, then js/)" if server is None else "Upload them in this order"
+    print(paint(f"{first}, then run ", "grey") + paint("datafactory deploy --uploaded", "bold")
+          + paint(" so the next deploy lists only what changes after this.", "grey"))
+    print(paint("Try it first: uv run python -m http.server -d dist 8000", "grey"))
+    return 0
+
+
 # --- plots, download, backup -------------------------------------------------------------
 
 
@@ -315,6 +410,16 @@ def parser() -> argparse.ArgumentParser:
                        description="Check, add missing thumbnails (yt-dlp), write out/db.json, print the stats "
                                    "and the changes since the previous build.")
     p.set_defaults(run=cmd_build)
+
+    p = sub.add_parser("deploy", help="prepare dist/ for the upload and list the files to upload",
+                       description="Copy the website clone (website in config.local.yaml) into dist/ with "
+                                   "out/db.json and the plots, then list the files that differ from the server. "
+                                   "Needs an up-to-date datafactory build.")
+    p.add_argument("--server", type=Path, metavar="DIR",
+                   help="compare with this copy of the server instead of the last recorded upload")
+    p.add_argument("--uploaded", action="store_true",
+                   help="after uploading: record dist/ as what the server has")
+    p.set_defaults(run=cmd_deploy)
 
     p = sub.add_parser("plots", help="draw the statistics plots into plots/")
     p.set_defaults(run=cmd_plots)

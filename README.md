@@ -12,6 +12,7 @@ src/datafactory/   Python package
   model.py           stream records: validation, canonical YAML writer
   check.py           check and check --fix
   build.py           the site's JSON, stats, changes since the previous build
+  deploy.py          dist/: the site with its data, and the files to upload
   ids.py             stream IDs and file names (YYYYMMDD_title-slug)
   legacy_df.py       stream records as the DataFrame the plots and downloads use
   plots.py           statistics plots
@@ -37,6 +38,7 @@ uv sync
 Settings for the machine go in `config.local.yaml`:
 
 ```yaml
+website: ../website                 # clone of the website repo (deploy copies it into dist/)
 backup_dir: ~/backups/datafactory   # datafactory backup writes YYYY-MM-DD/ folders here
 downloads: downloads                # datafactory download writes here
 download_skip: []                   # stream IDs to download without cutting them into songs
@@ -49,6 +51,8 @@ uv run datafactory check            # validate db/*.yaml, list every problem wit
                                     #   --overlap-check: also songs that start before the previous one ends
 uv run datafactory check --fix      # go through the problems one by one, write the answers
 uv run datafactory build            # check, then write out/db.json, print stats and changes
+uv run datafactory deploy           # fill dist/ (website + out/db.json + plots), list the files to upload
+uv run datafactory deploy --uploaded  # after the upload: the next deploy lists only what changed since
 uv run datafactory plots            # statistics plots into plots/
 uv run datafactory download STREAM  # download a stream, cut it into one mp3 per song
 uv run datafactory backup           # copy db/, data/ and backlog.yaml into the backup folder
