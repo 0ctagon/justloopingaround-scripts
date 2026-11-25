@@ -8,8 +8,15 @@ Data pipeline for my [Marc Rebillet livestream website](https://justloopingaroun
 
 ```
 src/datafactory/   Python package
+  model.py           stream records: validation, canonical YAML writer
+  ids.py             stream IDs and file names (YYYYMMDD_title-slug)
+  term.py            terminal colors and prompts for the command-line tools
   plots.py           statistics plots
   download.py        local song downloads
+schema/
+  stream.schema.json editor help for the stream files (autocomplete, errors)
+tools/
+  migrate_xlsm.py    one-shot migration from the old Excel files to YAML
 ```
 
 ## Setup
