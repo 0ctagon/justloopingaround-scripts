@@ -1,0 +1,357 @@
+"""The ``datafactory`` command: check, build, plots, download, backup (SPEC §3.4)."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import gzip
+import json
+import os
+import sys
+from pathlib import Path
+
+from datafactory import backup, build, check, config, term
+from datafactory.term import fail, ok, paint, warn
+
+LIST_CAP = 10  # lines per kind of change in the build diff
+
+
+def header(what: str) -> None:
+    print(paint("datafactory", "bold") + paint(f" · {what}", "grey"))
+
+
+def load_valid(what: str) -> list[tuple[str, dict]] | None:
+    """``[(id, stream)]`` of db/, or None (after listing the errors) when it has errors."""
+    files = check.load(config.DB)
+    if not files:
+        raise SystemExit(f"no stream files in {config.rel(config.DB)}")
+    errors, warnings = check.counts(files)
+    if errors:
+        check.report(files, warnings_too=False)
+        print()
+        print(fail(f"{what} stopped: {errors} errors in db/ (fix them with datafactory check --fix)"))
+        return None
+    n_warn = sum(warnings.values())
+    print(ok(f"check: {len(files)} files, 0 errors")
+          + (paint(f", {n_warn} warnings (datafactory check lists them)", "grey") if n_warn else ""))
+    return [(f.path.stem, f.stream) for f in files]
+
+
+def backup_reminder() -> None:
+    message = backup.age_warning(config.load())
+    if message:
+        print(warn(message))
+
+
+# --- check -----------------------------------------------------------------------------
+
+
+def cmd_check(args) -> int:
+    header("check db/" + (" --fix" if args.fix else ""))
+    files = check.load(args.db)
+    if not files:
+        raise SystemExit(f"no stream files in {config.rel(args.db)}")
+    if args.fix:
+        fixer = check.Fixer(files)
+        errors = [(f, p) for f in files for p in fixer.pending(f, "error")]
+        spaces = sum(len(fixer.pending(f, "warning")) for f in files)
+        if not errors and not spaces:
+            print(ok("nothing to fix") + paint(" (datafactory check lists the other warnings)", "grey"))
+            return 0
+        by_hand = sum(not check.fixable(f, p) for f, p in errors)
+        print(f"{paint(len(errors), 'bold')} errors"
+              + (paint(f" ({by_hand} only fixable by editing the file, listed at the end)", "grey") if by_hand else "")
+              + f", then {paint(spaces, 'bold')} warnings with a proposed fix. For each: type the value, "
+              f"{paint('s', 'bold')} to skip, {paint('q', 'bold')} to stop. Every answer is written at once.")
+        fixer.run()
+        check.recap(fixer, files)
+        return 1 if check.counts(files)[0] else 0
+    errors, warnings = check.report(files, overlaps=args.overlap_check)
+    print()
+    print(f"{len(files)} files: {check.summary(errors, warnings)}")
+    if errors:
+        print(paint("  datafactory check --fix goes through them one by one", "grey"))
+    backup_reminder()
+    return 1 if errors else 0
+
+
+# --- build -----------------------------------------------------------------------------
+
+
+def cmd_build(args) -> int:
+    header("build")
+    streams = load_valid("build")
+    if streams is None:
+        return 1
+    drafts = [sid for sid, s in streams if s.get("draft")]
+    if drafts:
+        print(warn(f"{len(drafts)} drafts are not published: {', '.join(drafts)}"))
+
+    thumbs = build.load_thumbnails(config.THUMBNAILS)
+    missing = build.missing_thumbnails(streams, thumbs)
+    failed = []
+    for vid, url in missing:
+        term.status(paint(f"  thumbnail of {url} (yt-dlp) …", "grey"))
+        try:
+            thumbs[vid] = build.fetch_thumbnail(url)
+            term.done(ok(f"thumbnail added: {url}"))
+        except RuntimeError as e:
+            failed.append(url)
+            term.done(fail(f"no thumbnail for {url}: {e}"))
+    if len(failed) < len(missing):
+        build.save_thumbnails(config.THUMBNAILS, thumbs)
+    if failed:
+        print(fail(f"build stopped: {len(failed)} streams have no thumbnail (offline?). Run it again later."))
+        return 1
+
+    albums = build.albums(streams, thumbs)
+    out = config.OUT / "db.json"
+    previous, previous_time = None, None
+    if out.exists():
+        try:
+            previous = json.loads(out.read_text(encoding="utf-8"))["albums"]
+            previous_time = dt.datetime.fromtimestamp(out.stat().st_mtime)
+        except (ValueError, KeyError):
+            previous = None
+    text = build.to_json(albums)
+    config.OUT.mkdir(exist_ok=True)
+    tmp = out.with_suffix(".json.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(out)
+    raw = text.encode("utf-8")
+    print(ok(f"wrote {config.rel(out)}: {len(raw) / 1000:.0f} KB "
+             f"{paint(f'({len(gzip.compress(raw)) / 1000:.0f} KB gzipped)', 'grey')}"))
+
+    backlog = None
+    if config.BACKLOG.exists():
+        import yaml
+
+        backlog = yaml.safe_load(config.BACKLOG.read_text(encoding="utf-8")) or []
+    print_stats(build.stats(albums, backlog, streams))
+    print_diff(previous, albums, previous_time)
+    backup_reminder()
+    return 0
+
+
+def print_stats(st: dict) -> None:
+    print()
+    print(term.rule("stats", "cyan"))
+    k = st["kinds"]
+    print(term.field("streams", f"{paint(st['streams'], 'bold')}  "
+                     + paint(f"{k['youtube']} YouTube, {k['public']} public, {k['twitch']} Twitch", "grey"), 11))
+    ranks = "  ".join(f"{term.rank(r)} {n}" for r, n in st["ranks"].items())
+    print(term.field("songs", f"{paint(st['songs'], 'bold')}  {ranks}", 11))
+    print(term.field("music", f"{build.hours(st['music'])} ranked, {build.hours(st['per_stream'])} per stream "
+                     f"on average", 11))
+    if st["longest_stream"]:
+        _, title, sec = st["longest_stream"]
+        print(term.field("", paint(f"longest stream: {build.hours(sec)}, {title}", "grey"), 11))
+    print(term.field("per song", f"{build.mmss(st['song_avg'])} on average, {st['songs_per_stream']:.1f} "
+                     f"per stream", 11))
+    if st["longest_song"]:
+        name, title, sec = st["longest_song"]
+        print(term.field("", paint(f"longest song: {build.mmss(sec)}, {name} ({title})", "grey"), 11))
+    if st["most_songs"]:
+        _, title, n = st["most_songs"]
+        print(term.field("", paint(f"most songs: {n}, {title}", "grey"), 11))
+    if "backlog" in st:
+        left, songs, sec = st["backlog"]
+        print(term.field("backlog", f"{left} streams to rank" + (paint(f", about {songs:.0f} songs and "
+                                                                       f"{build.hours(sec)} of music", "grey")
+                                                                 if left else ""), 11))
+
+
+def print_diff(previous: list[dict] | None, albums: list[dict], when: dt.datetime | None) -> None:
+    print()
+    if previous is None:
+        print(term.rule("changes", "cyan"))
+        print(paint("  first build: nothing to compare with", "grey"))
+        return
+    print(term.rule(f"changes since the previous build ({when:%Y-%m-%d %H:%M})", "cyan"))
+    d = build.diff(previous, albums)
+
+    def listing(label: str, items: list, line) -> None:
+        for i, x in enumerate(items):
+            if i == LIST_CAP - 1 and len(items) > LIST_CAP:
+                print(term.field("", paint(f"… {len(items) - i} more", "grey"), 11))
+                break
+            print(term.field(label if i == 0 else "", line(x), 11))
+
+    listing(paint("+ streams", "green"), d["streams_added"],
+            lambda a: f"{a['title']} " + paint(f"· {a['date']} · {len(a['songs'])} songs", "grey"))
+    listing(paint("- streams", "red"), d["streams_removed"], lambda a: f"{a['title']} {paint('· ' + a['date'], 'grey')}")
+    listing(paint("+ songs", "green"), d["songs_added"], lambda t: f"{t[1]['name']} {paint('· ' + t[0]['title'], 'grey')}")
+    listing(paint("- songs", "red"), d["songs_removed"], lambda t: f"{t[1]['name']} {paint('· ' + t[0]['title'], 'grey')}")
+    listing("renamed", d["songs_renamed"],
+            lambda t: f"{paint(repr(t[1]['name']), 'red')} {paint('→', 'grey')} {paint(repr(t[2]['name']), 'green')} "
+                      + paint(f"· {t[0]['title']}", "grey"))
+    listing("ranks", d["ranks"],
+            lambda t: f"{t[2]['name']} {paint('· ' + t[0]['title'], 'grey')}  "
+                      f"{term.rank(t[1]['rank'])} {paint('→', 'grey')} {term.rank(t[2]['rank'])}")
+    edits = []
+    if d["songs_edited"]:
+        detail = ", ".join(f"{f} {n}" for f, n in sorted(d["song_edits"].items(), key=lambda x: -x[1]))
+        n = d["songs_edited"]
+        edits.append(f"{n} song{'s' if n > 1 else ''} {paint(f'({detail})', 'grey')}")
+    if d["stream_edits"]:
+        detail = ", ".join(f"{f} {n}" for f, n in sorted(d["stream_edits"].items(), key=lambda x: -x[1]))
+        edits.append(f"streams {paint(f'({detail})', 'grey')}")
+    if edits:
+        print(term.field("edited", "; ".join(edits), 11))
+    old_st, new_st = build.stats(previous), build.stats(albums)
+    for key, label in (("longest_stream", "longest stream"), ("most_songs", "most songs")):
+        if old_st[key] and new_st[key] and old_st[key][0] != new_st[key][0]:
+            print(term.field(paint("record", "yellow", "bold"), f"new {label}: {new_st[key][1]}", 11))
+    if not any(d[k] for k in ("streams_added", "streams_removed", "songs_added", "songs_removed", "songs_renamed", "ranks",
+                              "songs_edited", "stream_edits")):
+        print(paint("  no change", "grey"))
+
+
+# --- plots, download, backup -------------------------------------------------------------
+
+
+def cmd_plots(args) -> int:
+    header("plots")
+    streams = load_valid("plots")
+    if streams is None:
+        return 1
+    term.status(paint("  drawing …", "grey"))
+    from datafactory import legacy_df, plots
+
+    df = legacy_df.for_plots(legacy_df.frame(streams))
+    written = plots.make_all(df, config.PLOTS)
+    term.done(ok(f"wrote {len(written)} plots in {config.rel(config.PLOTS)}/ "
+                 + paint(f"({len(df)} songs of {df['htmlID'].nunique()} streams: no cuts, no interludes, "
+                         f"no stats: false streams)", "grey")))
+    return 0
+
+
+def select(streams: list[tuple[str, dict]], names: list[str], everything: bool) -> list[str]:
+    """Stream IDs from IDs, file names, ID beginnings (a date) or titles."""
+    published = [(sid, s) for sid, s in streams if not s.get("draft")]
+    if everything:
+        return [sid for sid, _ in published]
+    out = []
+    for name in names:
+        key = Path(name).stem if name.endswith(".yaml") else name
+        tests = (lambda sid, s: sid == key, lambda sid, s: sid.startswith(key),
+                 lambda sid, s: s["title"].lower() == key.lower(), lambda sid, s: key.lower() in s["title"].lower())
+        for test in tests:
+            found = [sid for sid, s in published if test(sid, s)]
+            if found:
+                break
+        if len(found) != 1:
+            more = f"{len(found)} streams match: {', '.join(found[:8])}" if found else "no stream matches"
+            raise SystemExit(f"{name!r}: {more}")
+        out.append(found[0])
+    return out
+
+
+def cmd_download(args) -> int:
+    header("download")
+    if not args.streams and not args.all:
+        raise SystemExit("name the streams (ID, date like 20250310, or title), or use --all")
+    playlists = [split_ranks(p) for p in args.playlist or []]
+    icloud = split_ranks(args.icloud) if args.icloud else None
+    streams = load_valid("download")
+    if streams is None:
+        return 1
+    ids = select(streams, args.streams, args.all)
+    settings = config.load()
+    folder = config.path(settings, "downloads", "downloads")
+    skip = set(settings.get("download_skip") or [])
+    from datafactory import download, legacy_df
+
+    df = legacy_df.frame(streams)
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chdir(folder)
+    print(ok(f"{len(ids)} streams: {', '.join(ids) if len(ids) <= 5 else ''}"
+             + paint(f" (in {config.rel(folder)})", "grey")))
+    songs = args.songs or bool(playlists) or not (args.thumbnails or icloud)
+    if songs:
+        download.download_songs_from_streams(df, ids, make_playlist_rank=playlists or None, skip=skip)
+    if args.thumbnails or icloud:
+        download.dl_thumbnail(df, ids)
+    if icloud:
+        download.mv_thumbnail_to_icloud(df, ids)
+        download.mv_mp3_to_icloud(df, ids, icloud)
+    return 0
+
+
+def split_ranks(text: str) -> list[str]:
+    from datafactory import model
+
+    ranks = [r.strip() for r in text.split(",") if r.strip()]
+    bad = [r for r in ranks if r not in model.RANKS]
+    if bad or not ranks:
+        raise SystemExit(f"{text!r}: ranks are {' '.join(model.RANKS)}, separated by commas (e.g. S,A+)")
+    return ranks
+
+
+def cmd_backup(args) -> int:
+    header("backup")
+    final, replaced, copied = backup.run(config.load())
+    print(ok(f"copied {', '.join(copied)} to {config.rel(final)}")
+          + (paint(" (replaced the backup made earlier today)", "grey") if replaced else ""))
+    return 0
+
+
+# --- main ---------------------------------------------------------------------------------
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="datafactory", description="Data pipeline for justloopingaround.com.")
+    sub = ap.add_subparsers(dest="command", required=True, metavar="command")
+
+    p = sub.add_parser("check", help="validate db/*.yaml", description="Validate every db/*.yaml and list the problems.")
+    p.add_argument("--fix", action="store_true",
+                   help="go through the problems one by one and write the answers into the files")
+    p.add_argument("--overlap-check", "--overlap_check", dest="overlap_check", action="store_true",
+                   help="also warn about songs that start before the previous one has ended")
+    p.add_argument("--db", type=Path, default=config.DB, help=argparse.SUPPRESS)  # tests: a broken copy
+    p.set_defaults(run=cmd_check)
+
+    p = sub.add_parser("build", help="check, then write out/db.json and print stats",
+                       description="Check, add missing thumbnails (yt-dlp), write out/db.json, print the stats "
+                                   "and the changes since the previous build.")
+    p.set_defaults(run=cmd_build)
+
+    p = sub.add_parser("plots", help="draw the statistics plots into plots/")
+    p.set_defaults(run=cmd_plots)
+
+    p = sub.add_parser("download", help="download streams and cut them into mp3s",
+                       description="Download streams and cut them into one mp3 per song, in the downloads folder "
+                                   "(downloads in config.local.yaml; default downloads/). Streams listed in "
+                                   "download_skip are downloaded but not cut.")
+    p.add_argument("streams", nargs="*", metavar="stream", help="stream ID, date (20250310) or title")
+    p.add_argument("--all", action="store_true", help="every published stream")
+    p.add_argument("--songs", action="store_true", help="cut the songs (the default when no other action is given)")
+    p.add_argument("--playlist", action="append", metavar="RANKS",
+                   help="also link the songs of these ranks into mp3_playlists/ (repeatable), e.g. --playlist S,A+")
+    p.add_argument("--thumbnails", action="store_true", help="download the stream thumbnails")
+    p.add_argument("--icloud", metavar="RANKS", help="copy the songs of these ranks, with covers, into mp3_playlists/icloud/")
+    p.set_defaults(run=cmd_download)
+
+    p = sub.add_parser("backup", help="copy db/, data/ and backlog.yaml into the backup folder",
+                       description="Copy db/, data/ and backlog.yaml into <backup_dir>/YYYY-MM-DD/ "
+                                   "(backup_dir in config.local.yaml).")
+    p.set_defaults(run=cmd_backup)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        return args.run(args)
+    except KeyboardInterrupt:
+        print("\n" + fail("interrupted"), file=sys.stderr)
+        return 130
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(fail(e.code), file=sys.stderr)
+            return 2
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main())

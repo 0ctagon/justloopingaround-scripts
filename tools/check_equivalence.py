@@ -60,6 +60,7 @@ KINDS = {
     "order": "order of same-day albums",
     "rank_free": "free rank text displayed, rank_true = the old rank (D24)",
     "merge": "split albums merged into one stream (title without PT n, comments joined)",
+    "spaces": "stray spaces trimmed (datafactory check --fix, PHASE1 step 7)",
 }
 UNEXPECTED = "unexpected"
 
@@ -224,6 +225,11 @@ def norm(value: Any) -> Any:
     return value
 
 
+def ws(value: Any) -> Any:
+    """Text with stray spaces removed (model.tidy), to compare text that check --fix trimmed."""
+    return model.tidy(value) if isinstance(value, str) else value
+
+
 PT = re.compile(r"\s*\bPT\.?\s*\d+\s*$", re.I)
 
 
@@ -287,12 +293,12 @@ class Compare:
         if merged:
             titles = {PT.sub("", o["title"]) for o in group}
             want = titles.pop() if len(titles) == 1 else None
-            kind = "merge" if a["title"] == want else UNEXPECTED
+            kind = "merge" if ws(a["title"]) == ws(want) else UNEXPECTED
             self.add(kind, key("title"), w, "title", " + ".join(o["title"] for o in group), a["title"])
             comments = [o["comment"] for o in group if norm(o["comment"]) not in (None, NONE)]
             want = "; ".join(comments) if comments else NONE
             if a["comment"] != NONE or want != NONE:
-                kind = "merge" if a["comment"] == want else UNEXPECTED
+                kind = "merge" if ws(a["comment"]) == ws(want) else UNEXPECTED
                 self.add(kind, key("comment"), w, "comment", " + ".join(str(o["comment"]) for o in group), a["comment"])
         else:
             self.same(key("title"), w, "title", first["title"], a["title"])
@@ -316,6 +322,8 @@ class Compare:
 
     def same(self, key, w, f, old, new, kind=UNEXPECTED) -> None:
         if old != new:
+            if kind == UNEXPECTED and isinstance(new, str) and ws(old) == new:
+                kind = "spaces"
             self.add(kind, key, w, f, old, new)
 
     def song(self, a: dict, i: int, o: dict, n: dict) -> None:
@@ -333,8 +341,9 @@ class Compare:
         oc, nc = norm(o["choree"]), n["choree"]
         if oc != nc:
             moved = any(isinstance(oc, str) and link["text"] in oc
-                        and oc.replace(link["text"], "").strip(" ()") == nc for link in n.get("links", []))
-            self.add("chorus_link" if moved else UNEXPECTED, key("chorus"), w, "chorus", oc, nc)
+                        and ws(oc.replace(link["text"], "").strip(" ()")) == ws(nc) for link in n.get("links", []))
+            kind = "chorus_link" if moved else "spaces" if ws(oc) == nc else UNEXPECTED
+            self.add(kind, key("chorus"), w, "chorus", oc, nc)
         ov, nv = video(o["url"]), video(n["url"])
         if ov is None:
             rv = repaired(o["url"])

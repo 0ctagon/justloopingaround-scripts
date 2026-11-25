@@ -1,3 +1,10 @@
+"""Statistics plots for the website's statistics page (img/stats/*.png).
+
+``make_all(df, out_dir)`` draws every plot from the old DataFrame (``legacy_df``).
+"""
+
+from pathlib import Path
+
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -7,12 +14,22 @@ import seaborn as sns
 import plothist
 import numpy as np
 import pandas as pd
-import os
-from database import css_colors_dict
 
-os.makedirs("plots", exist_ok=True)
+out_dir = Path("plots")  # set by make_all
 
 rank_list = ["S", "A+", "A", "B+", "B", "C+", "C", "D"]
+
+# Rank colors of the old xlsm (rank text colors)
+rank_colors = {
+    "S": "#FF9900",
+    "A+": "#CC66FF",
+    "A": "#CC99FF",
+    "B+": "#00FF00",
+    "B": "#66FF99",
+    "C+": "#19D3FF",
+    "C": "#53D2FF",
+    "D": "#A6A6A6",
+}
 
 # Youtube, Twitch, Live colors
 custom_colors = [
@@ -40,7 +57,7 @@ def make_length_plot(df, plot_type="timing"):
             .mean()
         )
         ylabel = "Mean song length / stream (min)"
-        output_file = "plots/live_song_length.png"
+        output_file = out_dir / "live_song_length.png"
     else:
         grouped = (
             df[["date_YM_DT", "length_DT"]].groupby("date_YM_DT").sum()
@@ -51,7 +68,7 @@ def make_length_plot(df, plot_type="timing"):
         grouped["length_minutes"] = grouped["length_DT"].dt.seconds // 60
         grouped["length_seconds"] = grouped["length_DT"].dt.seconds % 60
         ylabel = "Mean stream length (min)"
-        output_file = "plots/live_stream_length.png"
+        output_file = out_dir / "live_stream_length.png"
 
     grouped = grouped.reset_index()
     grouped["date_YM_DT"] = grouped["date_YM_DT"].dt.strftime("%Y-%m-%d")
@@ -89,17 +106,12 @@ def make_nsongs_plot(df):
     A bar plot saved as 'plots/rank_nsong.png' showing the number of songs for each rank.
     """
     values = [len(df.query(f"rank == '{rank}'")) for rank in rank_list]
-    colors = [
-        color
-        for rank in rank_list
-        for color, rank_key in css_colors_dict.items()
-        if rank_key == f"{rank.replace('+','p')}_rank"
-    ]
+    colors = [rank_colors[rank] for rank in rank_list]
     fig, ax = plt.subplots()
     plt.bar(rank_list, values, color=colors)
     plt.xlabel("Rank")
     plt.ylabel("Number of songs")
-    plt.savefig("plots/rank_nsong.png", bbox_inches="tight")
+    plt.savefig(out_dir / "rank_nsong.png", bbox_inches="tight")
 
 
 def make_count_plot(df):
@@ -117,7 +129,7 @@ def make_count_plot(df):
         .count()
     )
     ylabel = "Mean song number / stream"
-    output_file = "plots/live_song_number.png"
+    output_file = out_dir / "live_song_number.png"
 
     grouped = grouped.reset_index()
     grouped["date_YM_DT"] = grouped["date_YM_DT"].dt.strftime("%Y-%m-%d")
@@ -227,7 +239,7 @@ def make_livetype_plot(df):
     plt.legend(legend_handles, legend_labels, loc="upper right")
 
     # Save the plot
-    plt.savefig("plots/nstreams_stacked_bar_plot.png", bbox_inches="tight")
+    plt.savefig(out_dir / "nstreams_stacked_bar_plot.png", bbox_inches="tight")
 
 
 def make_rank_plots(df, rank="high"):
@@ -309,7 +321,7 @@ def make_rank_plots(df, rank="high"):
     ax.set_yticklabels(ax.get_yticklabels())
 
     # Show the plot
-    fig.savefig(f"plots/rank_heatmap_{rank}.png", bbox_inches="tight")
+    fig.savefig(out_dir / f"rank_heatmap_{rank}.png", bbox_inches="tight")
 
 
 def make_streamtype_plot(df, plot_type="rank"):
@@ -323,12 +335,12 @@ def make_streamtype_plot(df, plot_type="rank"):
     if plot_type == "rank":
         categories = rank_list
         ylabel = "Percentage"
-        output_file = "plots/rank_nsong_streamtype.png"
+        output_file = out_dir / "rank_nsong_streamtype.png"
         category_ticks = categories
     else:
         categories = [["Slow", "Smed"], ["Med"], ["Fmed", "Fast"]]
         ylabel = "Percentage"
-        output_file = "plots/tempo_nsong_streamtype.png"
+        output_file = out_dir / "tempo_nsong_streamtype.png"
         category_ticks = ["Slow or Smed", "Med", "Fmed or Fast"]
 
     values = []
@@ -430,7 +442,7 @@ def make_rank_length_streamtype(df):
 
     plt.legend(legend_handles, ["YouTube", "Twitch", "Live"], loc="upper right")
     plt.xticks(x, rank_list)
-    plt.savefig("plots/rank_length_streamtype.png", bbox_inches="tight")
+    plt.savefig(out_dir / "rank_length_streamtype.png", bbox_inches="tight")
 
 
 def make_tempo_nsong(df):
@@ -464,4 +476,38 @@ def make_tempo_nsong(df):
     # Rotate the x-axis labels if needed
     # plt.xticks(rotation=45)
 
-    plt.savefig("plots/tempo_nsong.png", bbox_inches="tight")
+    plt.savefig(out_dir / "tempo_nsong.png", bbox_inches="tight")
+
+
+def make_all(df, out_dir_=None):
+    """Every plot of the statistics page (the old do_plots.py). ``df``: legacy_df.for_plots().
+    Returns the files written."""
+    global out_dir
+    out_dir = Path(out_dir_ or out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    df = df.copy()
+    make_length_plot(df, plot_type="timing")
+    make_length_plot(df, plot_type="stream_length")
+    make_count_plot(df)
+    make_nsongs_plot(df)
+    make_streamtype_plot(df, plot_type="rank")
+    make_livetype_plot(df)
+    make_rank_length_streamtype(df)
+    for rank in ("high", "mid", "low"):
+        make_rank_plots(df, rank=rank)
+    plt.close("all")
+    return [out_dir / name for name in PLOT_FILES]
+
+
+PLOT_FILES = [
+    "live_song_length.png",
+    "live_stream_length.png",
+    "live_song_number.png",
+    "rank_nsong.png",
+    "rank_nsong_streamtype.png",
+    "nstreams_stacked_bar_plot.png",
+    "rank_length_streamtype.png",
+    "rank_heatmap_high.png",
+    "rank_heatmap_mid.png",
+    "rank_heatmap_low.png",
+]

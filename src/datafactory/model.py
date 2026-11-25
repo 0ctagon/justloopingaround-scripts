@@ -156,6 +156,7 @@ class Problem:
     message: str
     value: Any = None
     song: int | None = None  # index in songs; None for a stream field
+    suggest: Any = None  # a proposed fix (check --fix offers it), e.g. the trimmed text
 
     def where(self, stream: dict) -> str:
         if self.song is None:
@@ -199,16 +200,18 @@ def _check_tr(value: Any, field: str, add, draft: bool = False) -> None:
             add(f"{field}.{lang}", "must be text", value[lang])
 
 
-def validate_stream(stream: dict) -> list[Problem]:
-    """Every problem in one stream record. Drafts may miss fields, never hold wrong values."""
+def validate_stream(stream: dict, overlaps: bool = False) -> list[Problem]:
+    """Every problem in one stream record. Drafts may miss fields, never hold wrong values.
+
+    overlaps: also warn about songs that overlap (off by default: the data has some, as entered).
+    """
+    if not isinstance(stream, dict):
+        return [Problem("error", "", "a stream file must hold a mapping (title: …, date: …)", stream)]
     problems: list[Problem] = []
     draft = stream.get("draft") is True
 
-    def add(field, message, value=None, song=None, level="error"):
-        problems.append(Problem(level, field, message, value, song))
-
-    if not isinstance(stream, dict):
-        return [Problem("error", "", "a stream file must hold a mapping", stream)]
+    def add(field, message, value=None, song=None, level="error", suggest=None):
+        problems.append(Problem(level, field, message, value, song, suggest))
 
     for key in stream:
         if key not in STREAM_KEYS:
@@ -243,6 +246,7 @@ def validate_stream(stream: dict) -> list[Problem]:
         if len({v.platform for v in videos if v}) > 1:
             add("urls", "all parts must be on the same platform", urls)
 
+    _spaces(stream, add)
     songs = stream.get("songs")
     if songs is None:
         return problems
@@ -255,7 +259,8 @@ def validate_stream(stream: dict) -> list[Problem]:
             add("", "a song must be a mapping", song, i)
             continue
         _validate_song(song, i, draft, n_parts, add)
-    _overlaps(songs, add)
+    if overlaps:
+        _overlaps(songs, add)
     return problems
 
 
@@ -329,6 +334,36 @@ def _validate_song(song: dict, i: int, draft: bool, n_parts: int, add) -> None:
             if not (isinstance(url, str) and re.match(r"https?://\S+$", url)):
                 sadd(f"links.{j}.url", "must be a URL", url)
             _check_tr(link.get("text"), f"links.{j}.text", sadd, draft)
+
+
+SPACES = "stray spaces (at the start or end, or doubled)"
+
+
+def tidy(text: str) -> str:
+    """The text without stray spaces: trimmed, inner runs of spaces cut to one."""
+    return " ".join(text.split())
+
+
+def _spaces(stream: dict, add) -> None:
+    """Warn about text values with stray spaces; the trimmed text is the suggested fix."""
+
+    def look(value, field, song=None):
+        if isinstance(value, str) and value.strip() and tidy(value) != value:
+            add(field, SPACES, value, song, "warning", tidy(value))
+        elif isinstance(value, dict):
+            for lang in LANGS:
+                look(value.get(lang), f"{field}.{lang}", song)
+
+    look(stream.get("title"), "title")
+    look(stream.get("comment"), "comment")
+    for i, song in enumerate(stream.get("songs") if isinstance(stream.get("songs"), list) else []):
+        if not isinstance(song, dict):
+            continue
+        for key in ("name", "rank", "length", "tempo", "genre", "comment", "chorus"):
+            look(song.get(key), key, i)
+        for j, link in enumerate(song.get("links") if isinstance(song.get("links"), list) else []):
+            if isinstance(link, dict):
+                look(link.get("text"), f"links.{j}.text", i)
 
 
 OVERLAP_TOLERANCE = 5  # seconds: lengths are rounded to 10 s (D17), so small overlaps are noise
@@ -429,9 +464,23 @@ def dump_stream(stream: dict) -> str:
     return SCHEMA_HEADER + dump_yaml(canonical(stream))
 
 
+class _Loader(yaml.SafeLoader):
+    """safe_load, except that an impossible date (2024-13-29) stays text, so validation reports it."""
+
+
+def _timestamp(loader, node):
+    try:
+        return yaml.SafeLoader.construct_yaml_timestamp(loader, node)
+    except ValueError:
+        return loader.construct_scalar(node)
+
+
+_Loader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp)
+
+
 def load_stream(path: Path) -> dict:
     with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        return yaml.load(f, Loader=_Loader)  # noqa: S506 (a SafeLoader)
 
 
 def write_stream(path: Path, stream: dict) -> None:

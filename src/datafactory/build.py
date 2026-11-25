@@ -80,3 +80,159 @@ def albums(streams: list[tuple[str, dict]], thumbnails: dict[str, str]) -> list[
     out.sort(key=lambda a: a["id"])
     out.sort(key=lambda a: a["date"], reverse=True)  # stable: same-day albums keep the ID order
     return out
+
+
+# --- datafactory build: thumbnails, file, stats ---------------------------------------
+
+
+def missing_thumbnails(streams: list[tuple[str, dict]], thumbnails: dict[str, str]) -> list[tuple[str, str]]:
+    """``[(video ID, URL)]`` of the published streams' first parts that have no cached thumbnail."""
+    out = []
+    for _, s in streams:
+        if s.get("draft"):
+            continue
+        video = model.parse_video_url(s["urls"][0])
+        if video.id not in thumbnails and (video.id, s["urls"][0]) not in out:
+            out.append((video.id, s["urls"][0]))
+    return out
+
+
+def fetch_thumbnail(url: str) -> str:
+    """The thumbnail URL of a video, asked to yt-dlp (network). Raises RuntimeError."""
+    import yt_dlp  # slow to import: only when a thumbnail is missing
+
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noprogress": True}
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except yt_dlp.utils.DownloadError as e:
+        raise RuntimeError(str(e).removeprefix("ERROR: ")) from None
+    thumb = (info or {}).get("thumbnail")
+    if not thumb:
+        raise RuntimeError("yt-dlp found no thumbnail")
+    return thumb.strip()
+
+
+THUMBNAILS_HEADER = "# Thumbnail cache: video ID of a stream's first part -> image URL. `build` adds missing ones.\n"
+
+
+def save_thumbnails(path: Path, thumbnails: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(THUMBNAILS_HEADER + model.dump_yaml(dict(sorted(thumbnails.items()))), encoding="utf-8")
+
+
+def to_json(albums_: list[dict]) -> str:
+    """The site's file: one line, UTF-8."""
+    import json
+
+    return json.dumps({"albums": albums_}, ensure_ascii=False, separators=(",", ":"))
+
+
+def rank_of(song: dict) -> str:
+    return song.get("rank_true", song["rank"])
+
+
+def seconds_of(song: dict) -> int:
+    return model.song_seconds(song) or 0
+
+
+def hours(seconds: float) -> str:
+    """5025 -> '1h23m'; under an hour: '23m45s'."""
+    seconds = round(seconds)
+    h, rest = divmod(seconds, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}h{m:02}m" if h else f"{m}m{s:02}s"
+
+
+def mmss(seconds: float) -> str:
+    m, s = divmod(round(seconds), 60)
+    return f"{m:02}'{s:02}"
+
+
+def backlog_left(backlog: list[dict], streams: list[tuple[str, dict]]) -> list[dict]:
+    """Backlog entries not ranked yet (no db/ stream uses one of their videos) and not skipped."""
+    used = {v.id for _, s in streams for v in map(model.parse_video_url, s.get("urls") or []) if v}
+    out = []
+    for entry in backlog or []:
+        if not isinstance(entry, dict) or entry.get("skip"):
+            continue
+        videos = {v.id for v in map(model.parse_video_url, entry.get("urls") or []) if v}
+        if not videos & used:
+            out.append(entry)
+    return out
+
+
+def stats(albums_: list[dict], backlog: list[dict] | None = None,
+          streams: list[tuple[str, dict]] | None = None) -> dict:
+    """Numbers about the published data (the old print_simple_stats, derived from the data)."""
+    songs = [(a, s) for a in albums_ for s in a["songs"]]
+    per_stream = {a["id"]: sum(seconds_of(s) for s in a["songs"]) for a in albums_}
+    longest_stream = max(albums_, key=lambda a: per_stream[a["id"]], default=None)
+    most_songs = max(albums_, key=lambda a: len(a["songs"]), default=None)
+    longest_song = max(songs, key=lambda x: seconds_of(x[1]), default=None)
+    kinds = {"youtube": 0, "public": 0, "twitch": 0}
+    for a in albums_:
+        kinds["twitch" if a["platform"] == "twitch" else "public" if a["public"] else "youtube"] += 1
+    total = sum(per_stream.values())
+    n, n_songs = len(albums_), len(songs)
+    out = {
+        "streams": n, "songs": n_songs, "kinds": kinds,
+        "ranks": {r: sum(rank_of(s) == r for _, s in songs) for r in model.RANKS},
+        "music": total,
+        "per_stream": total / n if n else 0,
+        "longest_stream": (longest_stream["id"], longest_stream["title"], per_stream[longest_stream["id"]])
+        if longest_stream else None,
+        "song_avg": total / n_songs if n_songs else 0,
+        "longest_song": (longest_song[1]["name"], longest_song[0]["title"], seconds_of(longest_song[1]))
+        if longest_song else None,
+        "songs_per_stream": n_songs / n if n else 0,
+        "most_songs": (most_songs["id"], most_songs["title"], len(most_songs["songs"])) if most_songs else None,
+    }
+    if backlog is not None and streams is not None:
+        left = len(backlog_left(backlog, streams))
+        out["backlog"] = (left, left * out["songs_per_stream"], left * out["per_stream"])
+    return out
+
+
+def _song_keys(album: dict) -> dict[tuple, dict]:
+    """Songs keyed by (name, occurrence), so that inserting a song doesn't shift the others."""
+    seen: dict[str, int] = {}
+    out = {}
+    for s in album["songs"]:
+        seen[s["name"]] = seen.get(s["name"], 0) + 1
+        out[(s["name"], seen[s["name"]])] = s
+    return out
+
+
+def diff(old: list[dict], new: list[dict]) -> dict:
+    """What changed between two builds: streams and songs added/removed, rank changes, other edits."""
+    o, n = {a["id"]: a for a in old}, {a["id"]: a for a in new}
+    out = {"streams_added": [n[i] for i in n if i not in o], "streams_removed": [o[i] for i in o if i not in n],
+           "songs_added": [], "songs_removed": [], "songs_renamed": [], "ranks": [], "songs_edited": 0,
+           "song_edits": {}, "stream_edits": {}}
+    for i in [x["id"] for x in new if x["id"] in o]:  # album order
+        a, b = o[i], n[i]
+        for k in b.keys() | a.keys():
+            if k != "songs" and a.get(k) != b.get(k):
+                out["stream_edits"][k] = out["stream_edits"].get(k, 0) + 1
+        sa, sb = _song_keys(a), _song_keys(b)
+        pairs = [(sa[k], sb[k]) for k in sb.keys() & sa.keys()]
+        # a song whose name changed: unmatched on both sides, at the same position
+        gone = {id(s) for k, s in sa.items() if k not in sb}
+        new_ = {id(s) for k, s in sb.items() if k not in sa}
+        for x, y in zip(a["songs"], b["songs"]):
+            if id(x) in gone and id(y) in new_:
+                gone.discard(id(x))
+                new_.discard(id(y))
+                out["songs_renamed"].append((b, x, y))
+                pairs.append((x, y))
+        out["songs_added"] += [(b, s) for s in b["songs"] if id(s) in new_]
+        out["songs_removed"] += [(a, s) for s in a["songs"] if id(s) in gone]
+        for x, y in pairs:
+            if (x["rank"], rank_of(x)) != (y["rank"], rank_of(y)):
+                out["ranks"].append((b, x, y))
+            edited = [f for f in (y.keys() | x.keys()) - {"rank", "rank_true", "name"} if x.get(f) != y.get(f)]
+            out["songs_edited"] += bool(edited)
+            for f in edited:
+                out["song_edits"][f] = out["song_edits"].get(f, 0) + 1
+    return out

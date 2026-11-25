@@ -12,11 +12,12 @@ dependencies = [
     "matplotlib",
     "seaborn",
     "plothist",
-    "yt-dlp",              # thumbnails, downloads
+    "yt-dlp",              # thumbnails, downloads (YouTube and Twitch)
     "mutagen",             # downloads: mp3 tags
-    "pydub",               # downloads: audio cuts
-    "audioop-lts; python_version >= '3.13'",  # pydub needs audioop, removed from Python 3.13
 ]
+
+[project.scripts]
+datafactory = "datafactory.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
