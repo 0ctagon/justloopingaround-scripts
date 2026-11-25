@@ -4,29 +4,6 @@ Data pipeline for my [Marc Rebillet livestream website](https://justloopingaroun
 
 > **Being restructured.** The database is moving from Excel (`.xlsm`) to YAML files, one per stream, built into a single JSON for the site. The old scripts (`do_database.py`, `do_plots.py`, `dl_songs.py`) are in the git history before the "restructure into datafactory" commit.
 
-## Layout
-
-```
-src/datafactory/   Python package
-  cli.py             the datafactory command
-  model.py           stream records: validation, canonical YAML writer
-  check.py           check and check --fix
-  build.py           the site's JSON, stats, changes since the previous build
-  deploy.py          dist/: the site with its data, and the files to upload
-  ids.py             stream IDs and file names (YYYYMMDD_title-slug)
-  legacy_df.py       stream records as the DataFrame the plots and downloads use
-  plots.py           statistics plots
-  download.py        local song downloads
-  backup.py          dated copies of the data
-  config.py          project folders, config.local.yaml
-  term.py            terminal colors and prompts
-schema/
-  stream.schema.json editor help for the stream files (autocomplete, errors)
-tools/
-  migrate_xlsm.py    one-shot migration from the old Excel files to YAML
-  check_equivalence.py  compares the YAML data with what the old scripts produced
-```
-
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/), and `ffmpeg` for downloads.
@@ -59,3 +36,28 @@ uv run datafactory backup           # copy db/, data/ and backlog.yaml into the 
 ```
 
 `STREAM` is a stream ID (`20250310_we-outside`), its beginning (a date like `20250310`) or a title. `download --help` lists the playlist, thumbnail and copy options.
+
+## Updating the website
+
+After editing `db/*.yaml` or the website clone (commit and push website changes first: deploy copies the clone as it is):
+
+```sh
+uv run datafactory build            # stops on check errors (fix them with check --fix)
+uv run datafactory plots
+uv run datafactory deploy           # fills dist/, lists the files to upload, in upload order
+uv run python -m http.server -d dist 8000   # optional: try it at http://localhost:8000 (add .html to page URLs, e.g. /tierlist.html)
+```
+
+1. Upload. `deploy` prints a numbered *to upload* list of paths inside `dist/`. In the FTP client, copy each one from `dist/` to the same path on the server, replacing the old file, from top to bottom. The order keeps the live site working during the upload: the DB file comes first, then the scripts that read it.
+2. Check the live site in a private window (no cached files).
+3. Delete old files. If the `deploy` output has an *on the server, not in dist/* section (files that are no longer part of the site, e.g. a file removed from the website clone), delete those paths on the server. No section: nothing to delete. Running `deploy` again prints the same lists.
+4. Record the upload (after it, `deploy` compares with this state and the lists above are gone):
+   ```sh
+   uv run datafactory deploy --uploaded
+   ```
+5. Back up:
+   ```sh
+   uv run datafactory backup
+   ```
+
+No upload recorded yet (new machine, or `out/deployed.json` lost): download the server's files by FTP into a folder and run `uv run datafactory deploy --server FOLDER` instead of `deploy`. It compares with that copy.

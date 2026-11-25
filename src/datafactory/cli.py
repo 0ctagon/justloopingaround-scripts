@@ -292,10 +292,12 @@ def cmd_deploy(args) -> int:
             print(term.rule("on the server, not in dist/", "yellow"))
             for path in changes.gone:
                 print(f"       {path}")
-            print(paint("  old files: delete them on the server once the new site works", "grey"))
+            print(paint("  no longer part of the site: delete them on the server once the new site works, "
+                        "before deploy --uploaded", "grey"))
         print(paint(f"  ({changes.same} files unchanged)", "grey"))
     print()
-    first = "Upload all of dist/ (the DB first, then js/)" if server is None else "Upload them in this order"
+    first = ("Upload all of dist/ to the server (the DB first, then js/)" if server is None else
+             "Copy each file above from dist/ to the same path on the server (FTP, replacing it), top to bottom")
     print(paint(f"{first}, then run ", "grey") + paint("datafactory deploy --uploaded", "bold")
           + paint(" so the next deploy lists only what changes after this.", "grey"))
     print(paint("Try it first: uv run python -m http.server -d dist 8000", "grey"))
