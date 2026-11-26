@@ -2,7 +2,7 @@
 
 Data pipeline for my [Marc Rebillet livestream website](https://justloopingaround.com/): the song database, the JSON the site reads, the [statistics](https://justloopingaround.com/statistics) plots, and local song downloads.
 
-> **Being restructured.** The database is moving from Excel (`.xlsm`) to YAML files, one per stream, built into a single JSON for the site. The old scripts (`do_database.py`, `do_plots.py`, `dl_songs.py`) are in the git history before the "restructure into datafactory" commit.
+The database is one YAML file per stream in `db/` (format: `schema/stream.schema.json`), built into a single JSON for the site. It used to be Excel (`.xlsm`) files; the old scripts (`do_database.py`, `do_plots.py`, `dl_songs.py`) are in the git history before the "restructure into datafactory" commit.
 
 ## Setup
 
