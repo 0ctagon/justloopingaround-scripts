@@ -17,6 +17,7 @@ Settings for the machine go in `config.local.yaml`:
 ```yaml
 website: ../website                 # clone of the website repo (deploy copies it into dist/)
 backup_dir: ~/backups/datafactory   # datafactory backup writes YYYY-MM-DD/ folders here
+stream_timezone: America/New_York   # a stream's date is the day it started in this time zone
 downloads: downloads                # datafactory download writes here
 download_skip: []                   # stream IDs to download without cutting them into songs
 ```
@@ -33,6 +34,11 @@ uv run datafactory deploy --uploaded  # after the upload: the next deploy lists 
 uv run datafactory plots            # statistics plots into plots/
 uv run datafactory download STREAM  # download a stream, cut it into one mp3 per song
 uv run datafactory backup           # copy db/, data/ and backlog.yaml into the backup folder
+uv run datafactory studio           # local web app to rank and edit streams, at http://localhost:8765/
+uv run datafactory work             # start a ranking session: alarm, pick a stream, studio opens on it in Firefox
+                                    #   --mute: no alarm; --no-browser: print the address instead
+uv run datafactory new URL [URL …]  # create a draft from a stream's video URLs, one per part (--title, --date, --public)
+uv run pytest                       # tests
 ```
 
 `STREAM` is a stream ID (`20250310_we-outside`), its beginning (a date like `20250310`) or a title. `download --help` lists the playlist, thumbnail and copy options.

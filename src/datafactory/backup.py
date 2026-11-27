@@ -1,4 +1,4 @@
-"""``datafactory backup``: a dated copy of the data, outside the repo (SPEC §3.1)."""
+"""``datafactory backup``: a dated copy of the data, outside the repo."""
 
 from __future__ import annotations
 

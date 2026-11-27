@@ -1,12 +1,13 @@
 """Stream records: parse, validate and write ``db/*.yaml``.
 
 Shared by the CLI (check, build), the migration and studio. A stream is a
-plain dict, as loaded from YAML; see SPEC §3.2 for the format.
+plain dict, as loaded from YAML.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
 import urllib.parse
 from dataclasses import dataclass
@@ -366,7 +367,57 @@ def _spaces(stream: dict, add) -> None:
                 look(link.get("text"), f"links.{j}.text", i)
 
 
-OVERLAP_TOLERANCE = 5  # seconds: lengths are rounded to 10 s (D17), so small overlaps are noise
+# --- completeness (studio) ----------------------------------------------------
+
+SONG_SLOTS = 9  # name, start, rank, length, tempo, genre fr/en, comment fr/en: the base of the % shown
+
+
+def song_todo(song: Any, n_parts: int = 1) -> list[str]:
+    """What a song still needs to be complete: the fields that strict validation (a published
+    stream) reports, in form order. Empty when the song is complete."""
+    if not isinstance(song, dict):
+        return [""]
+    out: list[str] = []
+
+    def add(field, message, value=None, song=None, level="error", suggest=None):
+        if level == "error" and field not in out:
+            out.append(field)
+
+    _validate_song(song, 0, False, n_parts, add)
+    order = {k: i for i, k in enumerate(SONG_KEYS)}
+    return sorted(out, key=lambda f: order.get(f.split(".")[0], len(order)))
+
+
+def completeness(stream: dict) -> dict:
+    """A stream's progress: the stream fields still missing, what each song misses, how many songs
+    are complete, and a percentage (filled song fields, out of SONG_SLOTS per song)."""
+    songs = stream.get("songs") if isinstance(stream.get("songs"), list) else []
+    urls = stream.get("urls") if isinstance(stream.get("urls"), list) else []
+    todo = [song_todo(s, len(urls)) for s in songs]
+    # a whole {fr, en} field missing counts for its 2 texts
+    filled = sum(SONG_SLOTS - min(sum(2 if f in ("genre", "comment") else 1 for f in t), SONG_SLOTS) for t in todo)
+    return {
+        "stream": [k for k in STREAM_REQUIRED if stream.get(k) in (None, "", [])],
+        "songs": todo,
+        "complete": sum(not t for t in todo),
+        "percent": 100 * filled // (SONG_SLOTS * len(todo)) if todo else 0,
+    }
+
+
+def fill_ranked(stream: dict, today: dt.date) -> bool:
+    """The ``ranked`` default: today's date, once a song is complete and ``ranked`` is empty.
+    A date already set is never changed. Returns True when it filled it."""
+    if stream.get("ranked") not in (None, ""):
+        return False
+    songs = stream.get("songs") if isinstance(stream.get("songs"), list) else []
+    n_parts = len(stream.get("urls") or []) if isinstance(stream.get("urls"), list) else 0
+    if any(isinstance(s, dict) and not song_todo(s, n_parts) for s in songs):
+        stream["ranked"] = today
+        return True
+    return False
+
+
+OVERLAP_TOLERANCE = 5  # seconds: lengths are rounded to 10 s, so small overlaps are noise
 
 
 def _overlaps(songs: list, add) -> None:
@@ -478,10 +529,27 @@ def _timestamp(loader, node):
 _Loader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp)
 
 
+def parse_stream(text: str) -> Any:
+    return yaml.load(text, Loader=_Loader)  # noqa: S506 (a SafeLoader)
+
+
 def load_stream(path: Path) -> dict:
     with open(path, encoding="utf-8") as f:
         return yaml.load(f, Loader=_Loader)  # noqa: S506 (a SafeLoader)
 
 
-def write_stream(path: Path, stream: dict) -> None:
-    path.write_text(dump_stream(stream), encoding="utf-8")
+def write_atomic(path: Path, text: str) -> None:
+    """Write a file through a temporary file and a rename: a crash never leaves half a file."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def write_stream(path: Path, stream: dict) -> str:
+    """Write a stream file (canonical layout, atomic). Returns the text written."""
+    text = dump_stream(stream)
+    write_atomic(path, text)
+    return text

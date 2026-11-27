@@ -1,4 +1,4 @@
-"""Build the website JSON from ``db/*.yaml`` (SPEC §3.4, §3.6).
+"""Build the website JSON from ``db/*.yaml``.
 
 ``albums()`` turns stream records into the merged JSON's album list: IDs from
 the file names, platform from the URLs, one canonical timed URL per song,
@@ -97,20 +97,46 @@ def missing_thumbnails(streams: list[tuple[str, dict]], thumbnails: dict[str, st
     return out
 
 
-def fetch_thumbnail(url: str) -> str:
-    """The thumbnail URL of a video, asked to yt-dlp (network). Raises RuntimeError."""
-    import yt_dlp  # slow to import: only when a thumbnail is missing
+def _ytdlp_info(url: str) -> dict:
+    """What yt-dlp knows about a video (network, nothing downloaded). Raises RuntimeError."""
+    import yt_dlp  # slow to import: only when needed
 
-    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noprogress": True}
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noprogress": True, "socket_timeout": 20}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+            return ydl.extract_info(url, download=False) or {}
     except yt_dlp.utils.DownloadError as e:
         raise RuntimeError(str(e).removeprefix("ERROR: ")) from None
-    thumb = (info or {}).get("thumbnail")
+
+
+def fetch_thumbnail(url: str) -> str:
+    """The thumbnail URL of a video, asked to yt-dlp (network). Raises RuntimeError."""
+    thumb = _ytdlp_info(url).get("thumbnail")
     if not thumb:
         raise RuntimeError("yt-dlp found no thumbnail")
     return thumb.strip()
+
+
+def video_info(url: str, tz: dt.tzinfo | None = None) -> dict:
+    """Title, date (``YYYY-MM-DD``), duration (seconds) and thumbnail of a video, from yt-dlp
+    (network); a value yt-dlp doesn't give is None. The date is the day the stream started in
+    ``tz`` (``timezone`` says which), else yt-dlp's upload day (``timezone`` None), which can be
+    the next day for a stream that ran late. Raises RuntimeError."""
+    info = _ytdlp_info(url)
+    start = info.get("release_timestamp") or info.get("timestamp")
+    day = info.get("upload_date")
+    duration = info.get("duration")
+    if tz is not None and isinstance(start, (int, float)):
+        date, zone = dt.datetime.fromtimestamp(start, tz).date().isoformat(), str(tz)
+    else:
+        date, zone = (f"{day[:4]}-{day[4:6]}-{day[6:]}" if isinstance(day, str) and len(day) == 8 else None), None
+    return {
+        "title": info.get("title"),
+        "date": date,
+        "timezone": zone,
+        "duration": round(duration) if isinstance(duration, (int, float)) else None,
+        "thumbnail": info.get("thumbnail"),
+    }
 
 
 THUMBNAILS_HEADER = "# Thumbnail cache: video ID of a stream's first part -> image URL. `build` adds missing ones.\n"

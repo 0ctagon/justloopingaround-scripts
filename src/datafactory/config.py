@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -39,3 +41,15 @@ def rel(p: Path) -> str:
         return str(p.relative_to(ROOT))
     home = Path.home()
     return f"~/{p.relative_to(home)}" if p.is_relative_to(home) else str(p)
+
+
+def timezone(settings: dict[str, Any]) -> dt.tzinfo | None:
+    """The ``stream_timezone`` setting: a stream's date is the day it started there. None when
+    unset. ValueError for a name that isn't a time zone."""
+    name = settings.get("stream_timezone")
+    if not name:
+        return None
+    try:
+        return ZoneInfo(str(name))
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError(f"stream_timezone in config.local.yaml: {name!r} is not a time zone") from None

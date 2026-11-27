@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>changes · studio</title>
+<link rel="stylesheet" href="/studio.css">
+</head>
+<body>
+<div class="list-page wide">
+  <p><a href="/">◄ overview</a></p>
+  <h1>Changes</h1>
+  <p class="muted">What studio saved, field by field: the lines its terminal prints. One file per studio session in data/studio-log/ (a session that changes nothing has none); the last 5 are kept.</p>
+  <div class="row"><select id="session"></select><input type="search" id="q" placeholder="filter: stream ID or text"></div>
+  <p id="note" class="muted"></p>
+  <table id="feed"></table>
+</div>
+<script type="module">
+import { $, h, fill, getJSON } from "/common.js";
+
+const POLL = 2000; // ms between two looks at this session's changes
+let session = null; // shown
+let current = null; // this studio session
+let sessions = "";
+let entries = [];
+let gen = 0; // a newer load makes the answers of older ones stale
+let busy = false;
+$("#q").value = new URLSearchParams(location.search).get("q") || "";
+
+const when = (name) => `${name.slice(0, 10)} ${name.slice(11, 13)}:${name.slice(13, 15)}`; // 2026-11-26_233958
+
+async function load(reset) {
+  const mine = reset ? ++gen : gen;
+  const since = reset ? 0 : entries.length;
+  let data;
+  try {
+    data = await getJSON(`/api/feed?${new URLSearchParams({ ...(session ? { session } : {}), since })}`);
+  } catch (e) {
+    $("#note").textContent = e.message;
+    return;
+  }
+  if (mine !== gen) return;
+  if (!reset && data.count < since) return load(true); // the file is not the one read before
+  current = data.current;
+  session = data.session;
+  if (reset) entries = [];
+  entries.push(...data.entries);
+  if (JSON.stringify(data.sessions) !== sessions) {
+    sessions = JSON.stringify(data.sessions);
+    fill($("#session"), data.sessions.map((n) => h("option", { value: n, selected: n === session },
+      n === current ? `this session (live), since ${when(n)}` : `session of ${when(n)}`)));
+  }
+  if (reset || data.entries.length) draw(reset ? 0 : data.entries.length);
+}
+
+function draw(fresh = 0) {
+  const q = $("#q").value.trim().toLowerCase();
+  const rows = [];
+  for (let i = entries.length - 1; i >= 0; i--) { // newest first
+    const e = entries[i];
+    if (q && !e.stream.toLowerCase().includes(q) && !e.change.toLowerCase().includes(q)) continue;
+    rows.push(h("tr", { class: i >= entries.length - fresh ? "new" : null },
+      h("td", { class: "num", title: e.time }, e.time.slice(11)),
+      h("td", { class: "sid" }, !/^\d{8}(_|$)/.test(e.stream) ? e.stream : h("a", { href: `/stream/${encodeURIComponent(e.stream)}` }, e.stream)),
+      h("td", {}, e.change)));
+  }
+  fill($("#feed"), rows);
+  const live = session === current;
+  $("#note").textContent = entries.length
+    ? `${rows.length} of ${entries.length} changes${live ? " · new ones appear by themselves" : ""}`
+    : live ? "No change in this session yet. New ones appear here by themselves." : "";
+}
+
+$("#session").addEventListener("change", () => {
+  session = $("#session").value;
+  load(true);
+});
+$("#q").addEventListener("input", () => draw());
+setInterval(async () => {
+  if (busy || document.hidden || session !== current) return;
+  busy = true;
+  await load(false);
+  busy = false;
+}, POLL);
+load(true);
+</script>
+</body>
+</html>

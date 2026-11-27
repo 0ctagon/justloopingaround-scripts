@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Equivalence check (PHASE1 step 6): the new data must show what the site shows today.
+"""Equivalence check: the new data must show what the site shows today.
 
 Old side: the old pipeline's own code (utils.py and the date/tempo helpers of
 database.py, loaded from the old scripts folder) run on the xlsm files the site
@@ -8,7 +8,7 @@ was last built from, giving the JSON the site reads today, in FR and in EN.
 New side: db/*.yaml through build.albums() (the code `datafactory build` uses),
 then localized to FR and EN the way the site will do it (localizeAlbums).
 
-Every difference is sorted into the allowed kinds of SPEC §3.5. A difference
+Every difference is sorted into the allowed kinds (KINDS). A difference
 that the xlsm used by the migration already has is an edit made in Excel since
 the last deploy (the old pipeline is also run on those files to tell). Anything
 else is unexpected, and the check fails.
@@ -50,7 +50,7 @@ OLD_HELPERS = {"num_to_months", "num_to_months_EN", "tempo_txt_dict", "get_date_
 NONE = build.NONE
 LIST_CAP = 6  # lines per allowed kind without --all
 
-# Allowed kinds of difference (SPEC §3.5), in the order of PHASE1 step 6.
+# Allowed kinds of difference.
 KINDS = {
     "edit": "changed in the xlsm since the last deploy (e.g. the 2 rank changes)",
     "url_repaired": "broken URL, now fixed",
@@ -58,9 +58,9 @@ KINDS = {
     "url_canonical": "canonical URL: same video and time, other URL shape",
     "url_t_added": "t= added: the old URL had none (start 0)",
     "order": "order of same-day albums",
-    "rank_free": "free rank text displayed, rank_true = the old rank (D24)",
+    "rank_free": "free rank text displayed, rank_true = the old rank",
     "merge": "split albums merged into one stream (title without PT n, comments joined)",
-    "spaces": "stray spaces trimmed (datafactory check --fix, PHASE1 step 7)",
+    "spaces": "stray spaces trimmed (datafactory check --fix)",
 }
 UNEXPECTED = "unexpected"
 
@@ -173,7 +173,7 @@ def pick(value: Any, lang: str) -> Any:
 
 
 def localize(albums: list[dict], lang: str) -> list[dict]:
-    """What localizeAlbums (looper.js, PHASE1 step 8) does: pick the language, verbose
+    """What localizeAlbums (looper.js) does: pick the language, verbose
     dates, *_true defaults. The other field names stay those of the old JSON."""
     out = []
     for a in albums:
@@ -456,7 +456,7 @@ def main() -> int:
 
     cfg = yaml.safe_load(FIXES.read_text(encoding="utf-8")) if FIXES.exists() else None
     if not cfg:
-        raise SystemExit(f"{rel(FIXES)} not found: run the migration first (PHASE1 step 5)")
+        raise SystemExit(f"{rel(FIXES)} not found: run the migration first")
     inputs = cfg.get("inputs") or {}
     sources = inputs.get("sources") or []
     old_dir = first_existing(inputs.get("old_pipeline") or [], "old scripts folder (inputs.old_pipeline)")
@@ -468,12 +468,12 @@ def main() -> int:
     public_overrides = {oid: e["public"] for oid, e in (cfg.get("streams") or {}).items()
                         if isinstance(e, dict) and isinstance(e.get("public"), bool)}
 
-    print(paint("datafactory", "bold") + paint(" · equivalence check, old pipeline vs new data (PHASE1 step 6)", "grey"))
+    print(paint("datafactory", "bold") + paint(" · equivalence check, old pipeline vs new data", "grey"))
 
     # new data
     streams = build.load_streams(args.db)
     if not streams:
-        raise SystemExit("db/ is empty: run the migration first (PHASE1 step 5)")
+        raise SystemExit("db/ is empty: run the migration first")
     errors = [f"{sid}: {p.where(s)}: {p.message}" for sid, s in streams
               for p in model.validate_stream(s) if p.level == "error"]
     if errors:
@@ -522,7 +522,7 @@ def main() -> int:
     bad = [d for d in diffs if d.kind == UNEXPECTED]
 
     print()
-    print(term.rule("allowed differences (SPEC §3.5)", "cyan"))
+    print(term.rule("allowed differences", "cyan"))
     for kind, label in KINDS.items():
         items = [d for d in allowed if d.kind == kind]
         if not items:
@@ -541,10 +541,10 @@ def main() -> int:
             print(f"  {show(d)}")
         print()
         print("  " + fail(f"{len(bad)} unexpected differences: not clean. Fix the migration (rules or "
-                          "migration_fixes.yaml), re-run it (step 5), then this check."))
+                          "migration_fixes.yaml), re-run it, then this check."))
         return 1
     print(term.rule("clean", "green"))
-    print("  " + ok("only the allowed differences: the gate is passed (PHASE1 step 6)"))
+    print("  " + ok("only the allowed differences: the check is passed"))
     return 0
 
 

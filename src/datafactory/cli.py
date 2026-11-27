@@ -1,4 +1,5 @@
-"""The ``datafactory`` command: check, build, deploy, plots, download, backup (SPEC §3.4)."""
+"""The ``datafactory`` command: check, build, deploy, plots, download, backup, studio,
+work, new."""
 
 from __future__ import annotations
 
@@ -393,6 +394,40 @@ def cmd_backup(args) -> int:
     return 0
 
 
+# --- studio -----------------------------------------------------------------------------
+
+
+def cmd_studio(args) -> int:
+    from datafactory.studio import server
+    from datafactory.studio.feed import LOG_KEEP
+    from datafactory.studio.store import Paths
+
+    header("studio")
+    url = f"http://localhost:{args.port}/"
+    if server.port_in_use(args.port):
+        print(warn(f"port {args.port} is already in use: studio is probably running already, at {url}"))
+        return 1
+    print(ok(f"studio: {url}") + paint("  (Ctrl+C stops it)", "grey"))
+    print(paint(f"Every change is printed below and kept in {config.rel(Paths.default().log)}/ "
+                f"(one file per session, last {LOG_KEEP} kept).", "grey"), flush=True)
+    server.run(args.port)
+    return 0
+
+
+def cmd_work(args) -> int:
+    from datafactory.studio import work
+
+    header("work")
+    return work.work(args.port, args.mute, args.browser)
+
+
+def cmd_new(args) -> int:
+    from datafactory.studio import work
+
+    header("new")
+    return work.new(args.urls, args.title, args.date, True if args.public else None, args.port)
+
+
 # --- main ---------------------------------------------------------------------------------
 
 
@@ -443,6 +478,31 @@ def parser() -> argparse.ArgumentParser:
                        description="Copy db/, data/ and backlog.yaml into <backup_dir>/YYYY-MM-DD/ "
                                    "(backup_dir in config.local.yaml).")
     p.set_defaults(run=cmd_backup)
+
+    p = sub.add_parser("studio", help="start studio, the local web app (127.0.0.1 only)",
+                       description="Start the studio server on 127.0.0.1. Open the address it prints in Firefox.")
+    p.add_argument("--port", type=int, default=8765, help="default: 8765")
+    p.set_defaults(run=cmd_studio)
+
+    p = sub.add_parser("work", help="start a ranking session: alarm, pick a stream, studio opens on it",
+                       description="Play the alarm, list the drafts in progress and the backlog streams left to "
+                                   "rank, then start studio (unless it is running) and open Firefox on the pick. "
+                                   "A backlog stream becomes a draft first (title and date shown for a check).")
+    p.add_argument("--mute", action="store_true", help="no alarm")
+    p.add_argument("--no-browser", dest="browser", action="store_false", help="print the address, don't open Firefox")
+    p.add_argument("--port", type=int, default=8765, help="default: 8765")
+    p.set_defaults(run=cmd_work)
+
+    p = sub.add_parser("new", help="create a draft from a stream's video URL(s)",
+                       description="Create a draft in db/ from a stream's video URLs (one per part, in order), "
+                                   "like Start in studio: the title is the backlog's or yt-dlp's, the date the day "
+                                   "the stream started (yt-dlp); both are shown for a check unless given.")
+    p.add_argument("urls", nargs="+", metavar="url", help="a YouTube or Twitch video URL, one per part")
+    p.add_argument("--title", help="the title (default: the backlog entry's, else yt-dlp's)")
+    p.add_argument("--date", metavar="YYYY-MM-DD", help="the day the stream started (default: from yt-dlp)")
+    p.add_argument("--public", action="store_true", help="a public stream (default: as in the backlog entry)")
+    p.add_argument("--port", type=int, default=8765, help=argparse.SUPPRESS)  # a running studio logs it
+    p.set_defaults(run=cmd_new)
     return ap
 
 

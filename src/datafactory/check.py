@@ -1,4 +1,4 @@
-"""``datafactory check [--fix]``: validate ``db/*.yaml``, and fix problems one by one (SPEC §3.4).
+"""``datafactory check [--fix]``: validate ``db/*.yaml``, and fix problems one by one.
 
 ``check`` lists every problem with its context. ``check --fix`` goes through the errors,
 then the warnings that have a proposed fix (stray spaces), asks for each value and writes

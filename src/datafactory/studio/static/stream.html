@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>studio</title>
+<link rel="stylesheet" href="/studio.css">
+<script type="module" src="/stream.js"></script>
+</head>
+<body class="stream-page">
+<header id="top">
+  <a id="back" href="/">◄ overview</a>
+  <h1 id="title">…</h1>
+  <span id="state" class="muted"></span>
+  <span class="grow"></span>
+  <button id="swap" class="small" title="swap the two sides (video and songs ⇄ stream info and song), kept in this browser">⇄ swap sides</button>
+  <a id="changes" target="_blank" title="what studio saved in this stream (opens a new tab, updates by itself)">changes</a>
+  <button id="undo" title="Undo (Ctrl+Z, outside a text field)" disabled>↶ undo</button>
+  <button id="redo" title="Redo (Ctrl+Shift+Z or Ctrl+Y, outside a text field)" disabled>↷ redo</button>
+  <button id="done" class="primary" title="Check that everything is filled in, then publish (clears draft)" hidden>Done</button>
+  <span id="saved"></span>
+</header>
+<main class="stream">
+  <section id="songs-col">
+    <div id="player-col">
+      <div id="parts"></div>
+      <div class="player"><div id="player"></div></div>
+      <div id="transport">
+        <span id="clock">–</span>
+        <span class="grow"></span>
+        <button id="k-new" title="N: new song starting now"><kbd>N</kbd> new</button>
+        <button id="k-start" title="S: the selected song starts now"><kbd>S</kbd> start</button>
+        <button id="k-end" title="E: the selected song ends now (sets its length, rounded to 10 s)"><kbd>E</kbd> end</button>
+        <button id="k-link" title="Shift+L: add a link at the current time to the selected song"><kbd>⇧L</kbd> link</button>
+        <button id="k-help" title="?: the hotkeys"><kbd>?</kbd></button>
+      </div>
+    </div>
+    <div id="song-list">
+      <h2 data-lf="songs">Songs</h2>
+      <ol id="songs"><li class="head"><span class="n">#</span><span>name</span><span>rank</span><span>length</span><span class="part">part</span><span>start</span><span>end</span><span></span></li></ol>
+      <button id="add-song" title="a new empty song at the end (N adds one starting at the current time)">+ new song</button>
+    </div>
+  </section>
+  <div id="split" title="drag to resize the two sides (double-click: back to the default)"></div>
+  <section id="side">
+    <details id="info" open><summary>Stream info</summary><div id="info-form"></div></details>
+    <div id="song"></div>
+  </section>
+</main>
+<dialog id="dialog"></dialog>
+<div id="toast" hidden></div>
+</body>
+</html>

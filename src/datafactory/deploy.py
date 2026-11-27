@@ -1,4 +1,4 @@
-"""``datafactory deploy``: dist/, the site as it goes on the server (SPEC §3.7).
+"""``datafactory deploy``: dist/, the site as it goes on the server.
 
 dist/ is the website clone (without .git, other dot files and README.md), with
 ``js/looper.js`` pointed at the DB file, ``out/db.json`` at that path, and the

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Migrate the legacy xlsm database to YAML (PHASE1 step 5). One-shot, re-runnable.
+"""Migrate the legacy xlsm database to YAML. One-shot, re-runnable.
 
 Reads the inputs listed in legacy/migration_fixes.yaml (the 3 xlsm files,
 TODO.txt, the old thumbnail cache) and writes:
@@ -49,7 +49,7 @@ from datafactory.term import fail, ok, paint, warn
 ROOT = Path(__file__).resolve().parent.parent
 FIXES = ROOT / "legacy" / "migration_fixes.yaml"
 
-# Legacy xlsm layout (SPEC §2.3): Sheet1 = FR, Sheet2 = EN, same rows, data from row 5.
+# Legacy xlsm layout: Sheet1 = FR, Sheet2 = EN, same rows, data from row 5.
 SHEETS = {"fr": "Sheet1", "en": "Sheet2"}
 FIRST_ROW = 5
 COLS = "ABCDEFGHIJ"
@@ -562,7 +562,7 @@ class Builder:
                     a.key = item.old_ids[0]
 
     def merge(self, items: list[Item]) -> list[Item]:
-        """Split albums -> one multi-part stream (SPEC §3.5 step 6). Only the groups come from
+        """Split albums -> one multi-part stream. Only the groups come from
         migration_fixes.yaml; everything else is derived."""
         by_id = {i.old_ids[0]: i for i in items}
         for group in self.cfg.get("merge") or []:
