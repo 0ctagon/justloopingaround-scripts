@@ -7,7 +7,6 @@ import argparse
 import datetime as dt
 import gzip
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -357,21 +356,21 @@ def cmd_download(args) -> int:
     settings = config.load()
     folder = config.path(settings, "downloads", "downloads")
     skip = set(settings.get("download_skip") or [])
-    from datafactory import download, legacy_df
+    from datafactory import download
 
-    df = legacy_df.frame(streams)
+    records = dict(streams)
+    chosen = [download.stream_of(sid, records[sid]) for sid in ids]
     folder.mkdir(parents=True, exist_ok=True)
-    os.chdir(folder)
     print(ok(f"{len(ids)} streams: {', '.join(ids) if len(ids) <= 5 else ''}"
              + paint(f" (in {config.rel(folder)})", "grey")))
     songs = args.songs or bool(playlists) or not (args.thumbnails or icloud)
     if songs:
-        download.download_songs_from_streams(df, ids, make_playlist_rank=playlists or None, skip=skip)
+        download.download_songs(folder, chosen, playlists, skip)
     if args.thumbnails or icloud:
-        download.dl_thumbnail(df, ids)
+        download.download_thumbnails(folder, chosen)
     if icloud:
-        download.mv_thumbnail_to_icloud(df, ids)
-        download.mv_mp3_to_icloud(df, ids, icloud)
+        download.copy_thumbnails_to_icloud(folder, chosen)
+        download.copy_mp3s_to_icloud(folder, chosen, icloud)
     return 0
 
 
