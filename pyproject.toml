@@ -6,7 +6,6 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "pyyaml",
-    "openpyxl",            # reading the legacy xlsm (migration)
     "pandas",
     "numpy",
     "matplotlib",
