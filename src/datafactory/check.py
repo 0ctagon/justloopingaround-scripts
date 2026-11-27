@@ -134,7 +134,7 @@ def song_label(stream: Any, i: int | None) -> str:
         return ""
     songs = stream["songs"]
     name = songs[i].get("name") if i < len(songs) and isinstance(songs[i], dict) else None
-    return f"song {i + 1} · {name}"
+    return f"song {i + 1}" + (f" · {name}" if name is not None else "")
 
 
 def problem_line(f: File, p: model.Problem) -> str:
@@ -251,7 +251,8 @@ class Fixer:
         rec = f.stream["songs"][p.song] if p.song is not None else None
         if rec is not None:
             extra = " · ".join(str(x) for x in (rec.get("start"), rec.get("rank")) if x is not None)
-            print(term.field("song", f"{p.song + 1} · {rec.get('name')}" + (paint(f"  {extra}", "grey") if extra else "")))
+            name = f" · {rec['name']}" if rec.get("name") is not None else ""
+            print(term.field("song", f"{p.song + 1}{name}" + (paint(f"  {extra}", "grey") if extra else "")))
         print(term.field("field", paint(p.field, "magenta")))
         print(term.field("problem", p.message))
         print(term.field("value", paint(short(p.value, 200), "yellow")))

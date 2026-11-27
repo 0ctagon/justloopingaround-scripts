@@ -483,7 +483,7 @@ def canonical(stream: dict) -> dict:
     if s.get("draft") is False:
         del s["draft"]
     songs = []
-    for song in s.get("songs") or []:
+    for song in s["songs"] if isinstance(s.get("songs"), list) else []:  # anything else is written as it is
         if not isinstance(song, dict):
             songs.append(song)
             continue
@@ -498,7 +498,7 @@ def canonical(stream: dict) -> dict:
         if isinstance(song.get("links"), list):
             song["links"] = [_canonical_link(link) for link in song["links"]]
         songs.append(_ordered(song, SONG_KEYS))
-    if "songs" in s:
+    if isinstance(s.get("songs"), list):
         s["songs"] = songs
     if isinstance(s.get("comment"), dict):
         s["comment"] = _ordered(s["comment"], LANGS)

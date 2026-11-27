@@ -170,15 +170,18 @@ def snapshot(root: Path, skip_root: tuple[str, ...] = ("README.md",)) -> dict[st
     return {rel: _digest(root / rel) for rel in site_files(root, skip_root)}
 
 
-def load_uploaded(path: Path = UPLOADED) -> tuple[dict[str, str], str] | None:
-    """The files recorded by the last ``deploy --uploaded`` and when, or None."""
+def load_uploaded(path: Path | None = None) -> tuple[dict[str, str], str] | None:
+    """The files recorded by the last ``deploy --uploaded`` (in ``path``, default UPLOADED) and
+    when, or None."""
+    path = path or UPLOADED
     if not path.exists():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
     return data["files"], data["when"]
 
 
-def record_uploaded(dist: Path, path: Path = UPLOADED) -> int:
+def record_uploaded(dist: Path, path: Path | None = None) -> int:
+    path = path or UPLOADED
     files = snapshot(dist, skip_root=())
     path.parent.mkdir(parents=True, exist_ok=True)
     when = dt.datetime.now().isoformat(timespec="seconds")

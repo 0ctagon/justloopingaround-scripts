@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import datetime as dt
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from datafactory import model
+from datafactory import build, config, deploy, model, term
 from datafactory.studio.server import create_app
 from datafactory.studio.store import Paths, Store
 
@@ -46,6 +47,40 @@ def website(folder: Path, colors: dict[str, str] = SITE_COLORS) -> Path:
     (folder / "js" / "looper.js").write_text(f'const dbUrl = "";\nconst rankColors = {{\n{pairs}}};\n',
                                              encoding="utf-8")
     return folder
+
+
+@dataclass
+class Project:
+    """A fictional datafactory folder; ``settings`` stands for config.local.yaml."""
+
+    root: Path
+    settings: dict = field(default_factory=dict)
+
+    def write(self, sid: str, record: dict) -> Path:
+        path = self.root / "db" / f"{sid}.yaml"
+        model.write_stream(path, record)
+        return path
+
+
+def no_network(url: str) -> dict:
+    raise AssertionError(f"yt-dlp called in a test: {url}")
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch) -> Project:
+    """Every folder of ``config`` points into a fictional datafactory folder, so the commands can run
+    through ``cli.main`` without touching the real one. yt-dlp fails the test unless replaced."""
+    p = Project(tmp_path / "datafactory")
+    (p.root / "db").mkdir(parents=True)
+    for name, value in (("ROOT", p.root), ("DB", p.root / "db"), ("DATA", p.root / "data"),
+                        ("THUMBNAILS", p.root / "data" / "thumbnails.yaml"), ("BACKLOG", p.root / "backlog.yaml"),
+                        ("OUT", p.root / "out"), ("PLOTS", p.root / "plots"), ("CONFIG", p.root / "config.local.yaml")):
+        monkeypatch.setattr(config, name, value)
+    monkeypatch.setattr(config, "load", lambda: p.settings)
+    monkeypatch.setattr(deploy, "UPLOADED", p.root / "out" / "deployed.json")
+    monkeypatch.setattr(build, "_ytdlp_info", no_network)
+    monkeypatch.setattr(term, "COLOR", False)
+    return p
 
 
 @pytest.fixture
