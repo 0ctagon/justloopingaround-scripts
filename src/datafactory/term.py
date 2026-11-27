@@ -33,12 +33,6 @@ _CODES = {
     "red": "31", "green": "32", "yellow": "33", "blue": "34", "magenta": "35", "cyan": "36", "grey": "90",
 }
 
-# Rank text colors of the site (rankColors in looper.js).
-RANK_RGB = {
-    "S": "FF9900", "A+": "D94AFF", "A": "D760FF", "B+": "00FF00", "B": "66FF99",
-    "C+": "99E6FF", "C": "A5DEFF", "D": "A6A6A6", "I": "A6A6A6",
-}
-
 _ESC = re.compile(r"\033\[[0-9;]*[A-Za-z]")
 
 
@@ -50,15 +44,16 @@ def paint(text: object, *styles: str) -> str:
 
 
 def rgb(text: object, hex_color: str, bold: bool = False) -> str:
+    """Text in a ``#RRGGBB`` color."""
     if not COLOR:
         return str(text)
-    r, g, b = (int(hex_color[i:i + 2], 16) for i in (0, 2, 4))
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
     return f"\033[{'1;' if bold else ''}38;2;{r};{g};{b}m{text}\033[0m"
 
 
-def rank(r: str) -> str:
-    """A rank in its site color."""
-    return rgb(r, RANK_RGB[r], bold=True) if r in RANK_RGB else str(r)
+def rank(r: str, colors: dict[str, str]) -> str:
+    """A rank in its color of the site (``deploy.rank_colors``); plain without one."""
+    return rgb(r, colors[r], bold=True) if r in colors else str(r)
 
 
 def visible_len(text: str) -> int:

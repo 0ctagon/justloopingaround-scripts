@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from conftest import song, stream
+import numpy as np
+from conftest import SITE_COLORS, song, stream
 
 from datafactory import model, plots
 
@@ -38,12 +39,20 @@ def test_table_counts_published_songs_without_interludes_or_stats_false():
 
 def test_make_all_writes_every_plot(tmp_path):
     folder = tmp_path / "plots"
-    written, table = plots.make_all(streams(), folder)
+    written, table = plots.make_all(streams(), folder, SITE_COLORS)
     assert len(written) == 10
     assert len(table) == 5
     assert sorted(p.name for p in folder.iterdir()) == sorted(p.name for p in written)
     for path in written:
         assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_rank_bars_take_the_site_colors(tmp_path):
+    plots.make_all(streams(), tmp_path, SITE_COLORS)
+    pixels = (plots.plt.imread(tmp_path / "rank_nsong.png")[..., :3] * 255).round().astype(int)
+    colors = {"#%02X%02X%02X" % tuple(c) for c in np.unique(pixels.reshape(-1, 3), axis=0)}
+    for rank in ("S", "A+", "B", "C", "D"):  # the ranks with songs in streams()
+        assert SITE_COLORS[rank] in colors
 
 
 def test_kind_counts_a_public_twitch_stream_as_twitch():

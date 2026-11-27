@@ -33,6 +33,21 @@ def stream(**changes) -> dict:
     return {k: v for k, v in s.items() if v is not None}
 
 
+SITE_COLORS = {  # fictional rank colors (main color of each pair)
+    "S": "#FF0000", "A+": "#00FF00", "A": "#0000FF", "B+": "#FFFF00", "B": "#00FFFF",
+    "C+": "#FF00FF", "C": "#800000", "D": "#008000", "I": "#000080",
+}
+
+
+def website(folder: Path, colors: dict[str, str] = SITE_COLORS) -> Path:
+    """A fictional website clone: js/looper.js with these rank colors in its rankColors."""
+    pairs = "".join(f'    "{rank}": ["#FFFFFF", "{color}"],\n' for rank, color in colors.items())
+    (folder / "js").mkdir(parents=True)
+    (folder / "js" / "looper.js").write_text(f'const dbUrl = "";\nconst rankColors = {{\n{pairs}}};\n',
+                                             encoding="utf-8")
+    return folder
+
+
 @pytest.fixture
 def paths(tmp_path: Path) -> Paths:
     (tmp_path / "db").mkdir()

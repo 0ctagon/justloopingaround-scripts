@@ -20,7 +20,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from datafactory import config
+from datafactory import config, model
 
 LOOPER = "js/looper.js"
 STATS = "img/stats"
@@ -53,6 +53,22 @@ def website(settings: dict) -> Path:
     if folder is None or not (folder / LOOPER).is_file():
         raise DeployError("website in config.local.yaml must be the website clone (with js/looper.js)")
     return folder
+
+
+_RANK_COLORS = re.compile(r"const rankColors = \{(.*?)\};", re.S)
+_COLOR_PAIR = re.compile(r'"([^"]+)":\s*\[\s*"(#[0-9A-Fa-f]{6})",\s*"(#[0-9A-Fa-f]{6})"\s*\]')
+
+
+def rank_colors(settings: dict) -> dict[str, str]:
+    """The site's rank colors, used by the terminal, studio and the plots: ``rankColors`` in the
+    clone's looper.js, rank -> the main color of its pair (the second), as ``#RRGGBB``."""
+    text = (website(settings) / LOOPER).read_text(encoding="utf-8")
+    m = _RANK_COLORS.search(text)
+    colors = {rank: main for rank, _, main in _COLOR_PAIR.findall(m[1])} if m else {}
+    missing = [rank for rank in model.RANKS if rank not in colors]
+    if missing:
+        raise DeployError(f"rankColors in {LOOPER} of the website clone has no #RRGGBB pair for {', '.join(missing)}")
+    return colors
 
 
 def site_files(root: Path, skip_root: tuple[str, ...] = ("README.md",)) -> list[str]:

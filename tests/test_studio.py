@@ -8,7 +8,7 @@ import shutil
 
 import pytest
 import yaml
-from conftest import TODAY, URL, make_client, song, stream, write
+from conftest import SITE_COLORS, TODAY, URL, make_client, song, stream, website, write
 from fastapi.testclient import TestClient
 
 from datafactory import build, config, model
@@ -191,15 +191,11 @@ def test_empty_links_are_dropped(client, paths):
 
 
 def test_constants_give_the_form_values_and_the_site_rank_colors(client, paths, tmp_path):
-    site = tmp_path / "site"
-    (site / "js").mkdir(parents=True)
-    (site / "js" / "looper.js").write_text(
-        'const x = 1;\nconst rankColors = {\n    "S": ["#FFCC00", "#FF9900"],\n    "A+": ["#F0B2FF", "#D94AFF"],\n};\n',
-        encoding="utf-8")
+    site = website(tmp_path / "site")
     c = create_app(Store(paths), settings=lambda: {"website": str(site)})
     got = TestClient(c, base_url="http://localhost").get("/api/constants").json()
     assert got["ranks"] == list(model.RANKS) and got["tempos"] == list(model.TEMPOS)
-    assert got["colors"] == {"S": "#FF9900", "A+": "#D94AFF"}
+    assert got["colors"] == SITE_COLORS
     assert client.get("/api/constants").json()["colors"] == {}  # no website clone: no colors
 
 

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import re
 import socket
 import urllib.parse
 from collections import Counter
@@ -30,19 +29,6 @@ HOST = "127.0.0.1"
 PORT = 8765
 LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
 STATIC = Path(__file__).parent / "static"
-_RANK_COLORS = re.compile(r"const rankColors = \{(.*?)\};", re.S)
-_COLOR_PAIR = re.compile(r'"([^"]+)":\s*\[\s*"(#[0-9A-Fa-f]{3,8})",\s*"(#[0-9A-Fa-f]{3,8})"\s*\]')
-
-
-def rank_colors(settings: dict) -> dict[str, str]:
-    """The website's rank colors (``rankColors`` in its looper.js; the second color of each pair
-    is the main one), so the rank buttons look like the site. {} without the clone."""
-    try:
-        text = (deploy.website(settings) / deploy.LOOPER).read_text(encoding="utf-8")
-    except (deploy.DeployError, OSError):
-        return {}
-    m = _RANK_COLORS.search(text)
-    return {rank: main for rank, _, main in _COLOR_PAIR.findall(m[1])} if m else {}
 
 
 def issues(path: Path, stream: Any) -> list[dict]:
@@ -276,8 +262,13 @@ def create_app(store: Store | None = None, today: Callable[[], dt.date] = dt.dat
 
     @app.get("/api/constants")
     def get_constants():
-        """What the forms offer: the ranks and tempos of model.py, and the site's rank colors."""
-        return {"ranks": model.RANKS, "tempos": model.TEMPOS, "colors": rank_colors(settings())}
+        """What the forms offer: the ranks and tempos of model.py, and the site's rank colors, so
+        the rank buttons look like the site ({} without the website clone)."""
+        try:
+            colors = deploy.rank_colors(settings())
+        except deploy.DeployError:
+            colors = {}
+        return {"ranks": model.RANKS, "tempos": model.TEMPOS, "colors": colors}
 
     @app.get("/api/meta")
     def get_meta(url: str):

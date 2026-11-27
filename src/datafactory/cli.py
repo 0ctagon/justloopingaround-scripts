@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 
-from datafactory import backup, build, check, config, term
+from datafactory import backup, build, check, config, deploy, term
 from datafactory.term import fail, ok, paint, warn
 
 LIST_CAP = 10  # lines per kind of change in the build diff
@@ -35,6 +35,15 @@ def load_valid(what: str) -> list[tuple[str, dict]] | None:
     print(ok(f"check: {len(files)} files, 0 errors")
           + (paint(f", {n_warn} warnings (datafactory check lists them)", "grey") if n_warn else ""))
     return [(f.path.stem, f.stream) for f in files]
+
+
+def site_rank_colors() -> dict[str, str]:
+    """The site's rank colors for the terminal; {} without the website clone (ranks then print
+    without color)."""
+    try:
+        return deploy.rank_colors(config.load())
+    except deploy.DeployError:
+        return {}
 
 
 def backup_reminder() -> None:
@@ -127,19 +136,20 @@ def cmd_build(args) -> int:
         import yaml
 
         backlog = yaml.safe_load(config.BACKLOG.read_text(encoding="utf-8")) or []
-    print_stats(build.stats(albums, backlog, streams))
-    print_diff(previous, albums, previous_time)
+    colors = site_rank_colors()
+    print_stats(build.stats(albums, backlog, streams), colors)
+    print_diff(previous, albums, previous_time, colors)
     backup_reminder()
     return 0
 
 
-def print_stats(st: dict) -> None:
+def print_stats(st: dict, colors: dict[str, str]) -> None:
     print()
     print(term.rule("stats", "cyan"))
     k = st["kinds"]
     print(term.field("streams", f"{paint(st['streams'], 'bold')}  "
                      + paint(f"{k['youtube']} YouTube, {k['public']} public, {k['twitch']} Twitch", "grey"), 11))
-    ranks = "  ".join(f"{term.rank(r)} {n}" for r, n in st["ranks"].items())
+    ranks = "  ".join(f"{term.rank(r, colors)} {n}" for r, n in st["ranks"].items())
     print(term.field("songs", f"{paint(st['songs'], 'bold')}  {ranks}", 11))
     print(term.field("music", f"{build.hours(st['music'])} ranked, {build.hours(st['per_stream'])} per stream "
                      f"on average", 11))
@@ -161,7 +171,8 @@ def print_stats(st: dict) -> None:
                                                                  if left else ""), 11))
 
 
-def print_diff(previous: list[dict] | None, albums: list[dict], when: dt.datetime | None) -> None:
+def print_diff(previous: list[dict] | None, albums: list[dict], when: dt.datetime | None,
+               colors: dict[str, str]) -> None:
     print()
     if previous is None:
         print(term.rule("changes", "cyan"))
@@ -187,7 +198,7 @@ def print_diff(previous: list[dict] | None, albums: list[dict], when: dt.datetim
                       + paint(f"· {t[0]['title']}", "grey"))
     listing("ranks", d["ranks"],
             lambda t: f"{t[2]['name']} {paint('· ' + t[0]['title'], 'grey')}  "
-                      f"{term.rank(t[1]['rank'])} {paint('→', 'grey')} {term.rank(t[2]['rank'])}")
+                      f"{term.rank(t[1]['rank'], colors)} {paint('→', 'grey')} {term.rank(t[2]['rank'], colors)}")
     edits = []
     if d["songs_edited"]:
         detail = ", ".join(f"{f} {n}" for f, n in sorted(d["song_edits"].items(), key=lambda x: -x[1]))
@@ -211,8 +222,6 @@ def print_diff(previous: list[dict] | None, albums: list[dict], when: dt.datetim
 
 
 def cmd_deploy(args) -> int:
-    from datafactory import deploy
-
     header("deploy" + (" --uploaded" if args.uploaded else ""))
     dist = config.ROOT / "dist"
     if args.uploaded:
@@ -309,13 +318,18 @@ def cmd_deploy(args) -> int:
 
 def cmd_plots(args) -> int:
     header("plots")
+    try:
+        colors = deploy.rank_colors(config.load())
+    except deploy.DeployError as e:
+        print(fail(f"plots stopped: {e}"))
+        return 1
     streams = load_valid("plots")
     if streams is None:
         return 1
     term.status(paint("  drawing …", "grey"))
     from datafactory import plots
 
-    written, table = plots.make_all(streams, config.PLOTS)
+    written, table = plots.make_all(streams, config.PLOTS, colors)
     term.done(ok(f"wrote {len(written)} plots in {config.rel(config.PLOTS)}/ "
                  + paint(f"({len(table)} songs of {table['stream'].nunique()} streams: no interludes, "
                          f"no stats: false streams)", "grey")))

@@ -1,7 +1,8 @@
 """Statistics plots for the website's statistics page (img/stats/*.png).
 
-``make_all(streams, folder)`` builds one table of the songs the plots count, then draws
-every plot from it, each in its own process.
+``make_all(streams, folder, colors)`` builds one table of the songs the plots count, then
+draws every plot from it, each in its own process. ``colors`` are the site's rank colors
+(``deploy.rank_colors``).
 """
 
 from __future__ import annotations
@@ -25,18 +26,6 @@ import pandas as pd
 from datafactory import model
 
 rank_list = ["S", "A+", "A", "B+", "B", "C+", "C", "D"]
-
-# Rank colors of the old xlsm (rank text colors)
-rank_colors = {
-    "S": "#FF9900",
-    "A+": "#CC66FF",
-    "A": "#CC99FF",
-    "B+": "#00FF00",
-    "B": "#66FF99",
-    "C+": "#19D3FF",
-    "C": "#53D2FF",
-    "D": "#A6A6A6",
-}
 
 # Stream kinds (model.kind), in plot order, with their labels and colors
 kinds = ["youtube", "twitch", "public"]
@@ -111,11 +100,11 @@ def make_song_number(df: pd.DataFrame, folder: Path) -> None:
     _monthly_bars(songs, "Mean song number / stream", plt.cm.Wistia, folder / "live_song_number.png")
 
 
-def make_rank_nsong(df: pd.DataFrame, folder: Path) -> None:
-    """Number of songs per rank."""
+def make_rank_nsong(df: pd.DataFrame, folder: Path, colors: dict[str, str]) -> None:
+    """Number of songs per rank, in the site's rank colors."""
     values = [(df["rank"] == rank).sum() for rank in rank_list]
     fig, ax = plt.subplots()
-    ax.bar(rank_list, values, color=[rank_colors[rank] for rank in rank_list])
+    ax.bar(rank_list, values, color=[colors[rank] for rank in rank_list])
     ax.set_xlabel("Rank")
     ax.set_ylabel("Number of songs")
     fig.savefig(folder / "rank_nsong.png", bbox_inches="tight")
@@ -207,31 +196,35 @@ def make_rank_heatmap(df: pd.DataFrame, folder: Path, group: str) -> None:
     plt.close(fig)
 
 
-PLOTS = {  # file name: how to draw it
-    "live_song_length.png": (make_song_length,),
-    "live_stream_length.png": (make_stream_length,),
-    "live_song_number.png": (make_song_number,),
-    "rank_nsong.png": (make_rank_nsong,),
-    "rank_nsong_streamtype.png": (make_rank_streamtype,),
-    "nstreams_stacked_bar_plot.png": (make_nstreams,),
-    "rank_length_streamtype.png": (make_rank_length_streamtype,),
-    "rank_heatmap_high.png": (make_rank_heatmap, "high"),
-    "rank_heatmap_mid.png": (make_rank_heatmap, "mid"),
-    "rank_heatmap_low.png": (make_rank_heatmap, "low"),
-}
+def drawings(colors: dict[str, str]) -> dict[str, tuple]:
+    """Every plot: file name -> (function, its arguments after the table and the folder)."""
+    return {
+        "live_song_length.png": (make_song_length,),
+        "live_stream_length.png": (make_stream_length,),
+        "live_song_number.png": (make_song_number,),
+        "rank_nsong.png": (make_rank_nsong, colors),
+        "rank_nsong_streamtype.png": (make_rank_streamtype,),
+        "nstreams_stacked_bar_plot.png": (make_nstreams,),
+        "rank_length_streamtype.png": (make_rank_length_streamtype,),
+        "rank_heatmap_high.png": (make_rank_heatmap, "high"),
+        "rank_heatmap_mid.png": (make_rank_heatmap, "mid"),
+        "rank_heatmap_low.png": (make_rank_heatmap, "low"),
+    }
 
 
-def _draw(name: str, df: pd.DataFrame, folder: Path) -> None:
-    make, *args = PLOTS[name]
+def _draw(drawing: tuple, df: pd.DataFrame, folder: Path) -> None:
+    make, *args = drawing
     make(df, folder, *args)
 
 
-def make_all(streams: list[tuple[str, dict]], folder: Path) -> tuple[list[Path], pd.DataFrame]:
+def make_all(streams: list[tuple[str, dict]], folder: Path,
+             colors: dict[str, str]) -> tuple[list[Path], pd.DataFrame]:
     """Every plot of the statistics page, drawn in parallel. Returns the files written and the
     table they were drawn from."""
     df = table(streams)
+    plots = drawings(colors)
     folder.mkdir(parents=True, exist_ok=True)
     # fork: the workers start with matplotlib already imported
-    with ProcessPoolExecutor(len(PLOTS), mp_context=multiprocessing.get_context("fork")) as pool:
-        list(pool.map(_draw, PLOTS, repeat(df), repeat(folder)))
-    return [folder / name for name in PLOTS], df
+    with ProcessPoolExecutor(len(plots), mp_context=multiprocessing.get_context("fork")) as pool:
+        list(pool.map(_draw, plots.values(), repeat(df), repeat(folder)))
+    return [folder / name for name in plots], df
