@@ -15,7 +15,7 @@ uv sync
 Settings for the machine go in `config.local.yaml`:
 
 ```yaml
-website: ../website                 # clone of the website repo (deploy copies it into dist/)
+website: ../website                 # clone of the website repo (deploy copies it into dist/, plots take its rank colors)
 backup_dir: ~/backups/datafactory   # datafactory backup writes YYYY-MM-DD/ folders here
 stream_timezone: America/New_York   # a stream's date is the day it started in this time zone
 downloads: downloads                # datafactory download writes here
