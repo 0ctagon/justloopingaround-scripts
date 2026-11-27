@@ -364,13 +364,19 @@ def cmd_download(args) -> int:
     print(ok(f"{len(ids)} streams: {', '.join(ids) if len(ids) <= 5 else ''}"
              + paint(f" (in {config.rel(folder)})", "grey")))
     songs = args.songs or bool(playlists) or not (args.thumbnails or icloud)
+    failures = []
     if songs:
-        download.download_songs(folder, chosen, playlists, skip)
+        failures += download.download_songs(folder, chosen, playlists, skip)
     if args.thumbnails or icloud:
-        download.download_thumbnails(folder, chosen)
+        failures += download.download_thumbnails(folder, chosen)
     if icloud:
         download.copy_thumbnails_to_icloud(folder, chosen)
         download.copy_mp3s_to_icloud(folder, chosen, icloud)
+    if failures:
+        print(fail("failed, the rest was done:"))
+        for line in failures:
+            print(f"  {line}")
+        return 1
     return 0
 
 

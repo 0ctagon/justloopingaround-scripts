@@ -23,7 +23,7 @@ from pathlib import Path
 from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, TRCK
 
 from datafactory import model
-from datafactory.term import ok, paint, warn
+from datafactory.term import fail, ok, paint, warn
 
 ARTIST = "Marc Rebillet"
 END_MARGIN = 3  # seconds added after a song's length, unless the next song continues from it
@@ -31,10 +31,26 @@ STREAMS = "streams_dl"
 PLAYLISTS = "mp3_playlists"
 ICLOUD = "mp3_playlists/icloud"
 NOT_AUDIO = (".part", ".ytdl", ".mp3", ".jpg", ".webp", ".png")  # what else a stream folder holds
+NAME_BYTES = 255  # the longest file name Linux allows
+YT_DLP_ROOM = 20  # what yt-dlp adds to the names it writes: the extension, temporary endings (.f251.webm.part)
 
 
-class TimingBug(Exception):
+class Failed(Exception):
+    """A stream that can't be cut: a yt-dlp or ffmpeg error, or a timing bug."""
+
+
+class TimingBug(Failed):
     """A song's cut ends before it starts, or a song starts before an earlier song of its part."""
+
+
+def file_name(stem: str, end: str = "", room: int = 0) -> str:
+    """The file name ``stem + end`` made from a song or stream name, without ``/``. Over 255 bytes
+    (``room`` bytes kept free), the stem is cut at a character boundary and ends with ``…``."""
+    stem = stem.replace("/", "")
+    limit = NAME_BYTES - room - len(end.encode())
+    if len(stem.encode()) > limit:
+        stem = stem.encode()[: limit - len("…".encode())].decode(errors="ignore") + "…"
+    return stem + end
 
 
 @dataclass(frozen=True)
@@ -51,8 +67,13 @@ class Song:
 
     @property
     def label(self) -> str:
-        """``1. Song name``: the mp3's name without its extension."""
-        return f"{self.number}. {self.name}".replace("/", "")
+        """``1. Song name``: the song in messages."""
+        return f"{self.number}. {self.name}"
+
+    @property
+    def mp3(self) -> str:
+        """``1. Song name.mp3``: its file in the stream folder."""
+        return file_name(self.label, ".mp3")
 
 
 @dataclass(frozen=True)
@@ -70,15 +91,24 @@ class Stream:
 
     @property
     def name(self) -> str:
-        """``YYMMDD title``: the stream's folder and file names."""
+        """``YYMMDD title``: the stream in messages, and its file names."""
         title = self.title
         for c in "|.'/\"":
             title = title.replace(c, "")
         return f"{self.prefix} {title}"
 
+    @property
+    def folder(self) -> str:
+        """The stream's folder; its thumbnail is ``<folder>.jpg`` in it."""
+        return file_name(self.name, room=YT_DLP_ROOM)
+
     def part_name(self, part: int) -> str:
         """The audio file of a part, without its extension."""
-        return self.name if len(self.urls) == 1 else f"{self.name} part {part}"
+        return file_name(self.name, "" if len(self.urls) == 1 else f" part {part}", room=YT_DLP_ROOM)
+
+    def playlist_name(self, song: Song) -> str:
+        """``YYMMDD Song name.mp3``: a song's link in a playlist, and its icloud copy."""
+        return file_name(f"{self.prefix} {song.name}", ".mp3")
 
 
 def continues_previous(song: dict) -> bool:
@@ -115,7 +145,7 @@ def check_timings(stream: Stream) -> list[str]:
     for i, song in enumerate(stream.songs):
         earlier = [s for s in stream.songs[:i] if s.part == song.part]
         if song.end <= song.start or any(s.start > song.start for s in earlier):
-            raise TimingBug(f"{stream.name}: {song.label} [{song.start} : {song.end}], "
+            raise TimingBug(f"timing bug: {song.label} [{song.start} : {song.end}], "
                             f"length {song.seconds} s, {song.url}")
         notes += [f"{stream.name}: the cut of {song.label} [{song.start} : {song.end}] lies inside the cut of "
                   f"{s.label} [{s.start} : {s.end}]" for s in earlier if s.end > song.end]
@@ -126,18 +156,25 @@ def check_timings(stream: Stream) -> list[str]:
 
 
 def yt_dlp(*args: str) -> None:
-    """Run the yt-dlp of this environment."""
-    subprocess.run([sys.executable, "-m", "yt_dlp", *args], check=True)
+    """Run the yt-dlp of this environment on a URL (the last argument); Failed on an error."""
+    try:
+        subprocess.run([sys.executable, "-m", "yt_dlp", *args], check=True)
+    except subprocess.CalledProcessError as e:
+        raise Failed(f"yt-dlp failed on {args[-1]} (exit {e.returncode})") from e
 
 
 def cut(source: Path, target: Path, start: int, end: int) -> None:
     """Cut [start, end] (seconds) out of an audio file into an mp3. ffmpeg reads only that
-    part, so a long stream never has to fit in memory."""
-    subprocess.run(
-        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", str(start), "-i", str(source),
-         "-t", str(end - start), "-vn", "-c:a", "libmp3lame", "-q:a", "2", str(target)],
-        check=True,
-    )
+    part, so a long stream never has to fit in memory. Failed on an error, with no mp3 left."""
+    try:
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", str(start), "-i", str(source),
+             "-t", str(end - start), "-vn", "-c:a", "libmp3lame", "-q:a", "2", str(target)],
+            check=True,
+        )
+    except subprocess.CalledProcessError as e:
+        target.unlink(missing_ok=True)  # a half-written mp3 would count as cut on the next run
+        raise Failed(f"ffmpeg failed on {target.name} (exit {e.returncode})") from e
 
 
 def set_tags(mp3: Path, title: str, artist: str, album: str, track: str, day: dt.date, genre: str,
@@ -175,7 +212,7 @@ def download_audio(url: str, folder: Path, base: str) -> Path:
     yt_dlp("-f", "ba/b", "-o", f"{folder}/{base}.%(ext)s", url)
     found = audio_file(folder, base)
     if found is None:
-        raise FileNotFoundError(f"yt-dlp left no audio file {base}.* in {folder}")
+        raise Failed(f"yt-dlp left no audio file {base}.* in {folder}")
     return found
 
 
@@ -190,55 +227,69 @@ def link_into_playlists(root: Path, mp3: Path, stream: Stream, song: Song, playl
             continue
         folder = root / PLAYLISTS / playlist_folder(ranks)
         folder.mkdir(parents=True, exist_ok=True)
-        link = folder / f"{stream.prefix} {song.name.replace('/', '')}.mp3"
+        link = folder / stream.playlist_name(song)
         if not os.path.lexists(link):
             link.symlink_to(mp3.absolute())
             print(paint(f"linked {link.relative_to(root)}", "grey"))
 
 
-def download_songs(root: Path, streams: list[Stream], playlists: list[list[str]] = (), skip=()) -> None:
+def download_songs(root: Path, streams: list[Stream], playlists: list[list[str]] = (), skip=()) -> list[str]:
     """Download each stream (every part) and cut it into one mp3 per song.
 
     skip: IDs of streams downloaded but not cut. playlists: e.g. ``[["S"], ["S", "A+"]]``
-    links the songs of those ranks into ``mp3_playlists/S/`` and ``mp3_playlists/SAp/``."""
-    n_songs = 0
+    links the songs of those ranks into ``mp3_playlists/S/`` and ``mp3_playlists/SAp/``.
+    A stream that fails is reported and the next one goes on; returns ``<stream>: <reason>``
+    for each failed stream."""
+    n_songs, failures = 0, []
     for stream in streams:
         print(paint(stream.name, "bold"))
-        folder = root / STREAMS / stream.name
-        folder.mkdir(parents=True, exist_ok=True)
-        files = {part: download_audio(url, folder, stream.part_name(part))
-                 for part, url in enumerate(stream.urls, 1)}
-        if stream.id in skip:
-            print(paint("download_skip: not cut", "grey"))
-            continue
-        for note in check_timings(stream):
-            print(warn(note))
-        for song in stream.songs:
-            mp3 = folder / f"{song.label}.mp3"
-            if not os.path.exists(mp3):
-                print(f"{song.label} - [{song.start} : {song.end}]")
-                cut(files[song.part], mp3, song.start, song.end)
-                set_tags(mp3, song.name, ARTIST, stream.title, f"{song.number}/{len(stream.songs)}", stream.day,
-                         song.genre)
-                n_songs += 1
-            if playlists:
-                link_into_playlists(root, mp3, stream, song, playlists)
+        try:
+            folder = root / STREAMS / stream.folder
+            folder.mkdir(parents=True, exist_ok=True)
+            files = {part: download_audio(url, folder, stream.part_name(part))
+                     for part, url in enumerate(stream.urls, 1)}
+            if stream.id in skip:
+                print(paint("download_skip: not cut", "grey"))
+                continue
+            for note in check_timings(stream):
+                print(warn(note))
+            for song in stream.songs:
+                mp3 = folder / song.mp3
+                if not mp3.exists():
+                    print(f"{song.label} - [{song.start} : {song.end}]")
+                    cut(files[song.part], mp3, song.start, song.end)
+                    set_tags(mp3, song.name, ARTIST, stream.title, f"{song.number}/{len(stream.songs)}",
+                             stream.day, song.genre)
+                    n_songs += 1
+                if playlists:
+                    link_into_playlists(root, mp3, stream, song, playlists)
+        except Failed as e:
+            failures.append(f"{stream.name}: {e}")
+            print(fail(failures[-1]))
     print(ok(f"{n_songs} songs cut"))
+    return failures
 
 
 # --- thumbnails and icloud copies ----------------------------------------------------------
 
 
-def download_thumbnails(root: Path, streams: list[Stream]) -> None:
-    """The thumbnail of each stream (its first part) as ``<stream folder>/<name>.jpg``."""
+def download_thumbnails(root: Path, streams: list[Stream]) -> list[str]:
+    """The thumbnail of each stream (its first part) as ``<stream folder>/<folder>.jpg``.
+    Returns ``<stream>: <reason>`` for each one yt-dlp failed to get; the others go on."""
+    failures = []
     for stream in streams:
-        folder = root / STREAMS / stream.name
-        if (folder / f"{stream.name}.jpg").exists():
+        folder = root / STREAMS / stream.folder
+        if (folder / f"{stream.folder}.jpg").exists():
             continue
         folder.mkdir(parents=True, exist_ok=True)
         print(paint(f"thumbnail of {stream.name}", "grey"))
-        yt_dlp("--write-thumbnail", "--skip-download", "--convert-thumbnails", "jpg",
-               "-o", f"{folder}/{stream.name}.%(ext)s", stream.urls[0])
+        try:
+            yt_dlp("--write-thumbnail", "--skip-download", "--convert-thumbnails", "jpg",
+                   "-o", f"{folder}/{stream.folder}.%(ext)s", stream.urls[0])
+        except Failed as e:
+            failures.append(f"{stream.name}: {e}")
+            print(fail(failures[-1]))
+    return failures
 
 
 def copy_thumbnails_to_icloud(root: Path, streams: list[Stream]) -> None:
@@ -246,7 +297,7 @@ def copy_thumbnails_to_icloud(root: Path, streams: list[Stream]) -> None:
     target = root / ICLOUD / "thumbnails"
     target.mkdir(parents=True, exist_ok=True)
     for stream in streams:
-        source = root / STREAMS / stream.name / f"{stream.name}.jpg"
+        source = root / STREAMS / stream.folder / f"{stream.folder}.jpg"
         if source.exists():
             shutil.copy2(source, target / source.name)
         else:
@@ -257,12 +308,12 @@ def copy_mp3s_to_icloud(root: Path, streams: list[Stream], ranks: list[str]) -> 
     """Copy the song mp3s of the given ranks into ``icloud/<rank>/``, with the cover in the tags."""
     n = 0
     for stream in streams:
-        cover = root / ICLOUD / "thumbnails" / f"{stream.name}.jpg"
+        cover = root / ICLOUD / "thumbnails" / f"{stream.folder}.jpg"
         for song in stream.songs:
-            source = root / STREAMS / stream.name / f"{song.label}.mp3"
-            if song.rank not in ranks or not os.path.exists(source):
+            source = root / STREAMS / stream.folder / song.mp3
+            if song.rank not in ranks or not source.exists():
                 continue
-            target = root / ICLOUD / song.rank / f"{stream.prefix} {song.name.replace('/', '')}.mp3"
+            target = root / ICLOUD / song.rank / stream.playlist_name(song)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
             set_tags(target, song.name, f"{ARTIST}; tier {song.rank}", stream.title,
