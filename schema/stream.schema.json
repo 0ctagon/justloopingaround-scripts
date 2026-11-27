@@ -40,7 +40,7 @@
     "stats": {
       "type": "boolean",
       "default": true,
-      "description": "false leaves the stream out of the plots."
+      "description": "false for a stream whose video holds only cut excerpts of its songs (or almost only): left out of the plots."
     },
     "draft": {
       "type": "boolean",

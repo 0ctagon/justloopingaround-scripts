@@ -198,7 +198,7 @@ def stats(albums_: list[dict], backlog: list[dict] | None = None,
     longest_song = max(songs, key=lambda x: seconds_of(x[1]), default=None)
     kinds = {"youtube": 0, "public": 0, "twitch": 0}
     for a in albums_:
-        kinds["twitch" if a["platform"] == "twitch" else "public" if a["public"] else "youtube"] += 1
+        kinds[model.kind(a["platform"], a["public"])] += 1
     total = sum(per_stream.values())
     n, n_songs = len(albums_), len(songs)
     out = {

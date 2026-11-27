@@ -52,6 +52,7 @@ def test_one_action_at_a_time(paths):
     assert client.post("/api/actions/nothing").status_code == 404
     finished(client)
     assert client.post("/api/actions/deploy").status_code == 200
+    finished(client)  # no thread left running: the plot tests fork
 
 
 def test_the_upload_dialog_knows_when_dist_was_made_and_the_last_upload(client, paths):

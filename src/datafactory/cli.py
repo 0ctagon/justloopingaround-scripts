@@ -314,12 +314,11 @@ def cmd_plots(args) -> int:
     if streams is None:
         return 1
     term.status(paint("  drawing …", "grey"))
-    from datafactory import legacy_df, plots
+    from datafactory import plots
 
-    df = legacy_df.for_plots(legacy_df.frame(streams))
-    written = plots.make_all(df, config.PLOTS)
+    written, table = plots.make_all(streams, config.PLOTS)
     term.done(ok(f"wrote {len(written)} plots in {config.rel(config.PLOTS)}/ "
-                 + paint(f"({len(df)} songs of {df['htmlID'].nunique()} streams: no cuts, no interludes, "
+                 + paint(f"({len(table)} songs of {table['stream'].nunique()} streams: no interludes, "
                          f"no stats: false streams)", "grey")))
     return 0
 

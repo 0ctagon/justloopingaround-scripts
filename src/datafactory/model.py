@@ -147,6 +147,14 @@ def platform_of(stream: dict) -> str | None:
     return platforms.pop() if len(platforms) == 1 else None
 
 
+def kind(platform: str | None, public: bool) -> str:
+    """The kind of stream: ``twitch``, else ``public``, else ``youtube``. A public stream on
+    Twitch counts as Twitch."""
+    if platform == "twitch":
+        return "twitch"
+    return "public" if public else "youtube"
+
+
 # --- validation --------------------------------------------------------------
 
 
@@ -515,13 +523,13 @@ def dump_stream(stream: dict) -> str:
     return SCHEMA_HEADER + dump_yaml(canonical(stream))
 
 
-class _Loader(yaml.SafeLoader):
+class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # libyaml's parser when PyYAML has it
     """safe_load, except that an impossible date (2024-13-29) stays text, so validation reports it."""
 
 
 def _timestamp(loader, node):
     try:
-        return yaml.SafeLoader.construct_yaml_timestamp(loader, node)
+        return yaml.constructor.SafeConstructor.construct_yaml_timestamp(loader, node)
     except ValueError:
         return loader.construct_scalar(node)
 

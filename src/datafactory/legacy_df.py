@@ -1,4 +1,4 @@
-"""Stream records -> the DataFrame of the old scripts, for ``plots.py`` and ``download.py``.
+"""Stream records -> the DataFrame of the old scripts, for ``download.py``.
 
 The old code read one row per song from the xlsm (``utils.get_df_from_xls``). This
 rebuilds the columns it uses from ``db/``, so that code runs unchanged:
@@ -10,7 +10,7 @@ rebuilds the columns it uses from ``db/``, so that code runs unchanged:
 - ``htmlID``: the stream ID (used to tell streams apart)
 - text in French, as the old scripts read the French sheet
 
-Extra columns: ``stats`` (the stream flag), ``part``, ``video`` (video ID of the song's
+Extra columns: ``part``, ``video`` (video ID of the song's
 part), ``video_url``, ``start`` (seconds), ``platform``.
 """
 
@@ -23,13 +23,6 @@ import pandas as pd
 from datafactory import model
 
 OLD_TEMPO = {"slow": "Slow", "medium slow": "Smed", "medium": "Med", "medium fast": "Fmed", "fast": "Fast"}
-_SONG_ID_DROP = "- '().\",&:!?\\/"  # characters the old songID dropped
-
-
-def song_id(name: str) -> str:
-    """The old songID, without the duplicate suffix: name minus punctuation and spaces, 'n' before a digit."""
-    out = "".join(c for c in name if c not in _SONG_ID_DROP)
-    return "n" + out if out[:1].isdigit() else out
 
 
 def media(stream: dict) -> str:
@@ -64,7 +57,6 @@ def frame(streams: list[tuple[str, dict]]) -> pd.DataFrame:
             start = model.parse_time(song["start"])
             tempo = song.get("tempo_true", song["tempo"])
             rows.append({
-                "songID": song_id(song["name"]),
                 "rank": song.get("rank_true", song["rank"]),
                 "htmlID": sid,
                 "length": song["length"],
@@ -83,7 +75,6 @@ def frame(streams: list[tuple[str, dict]]) -> pd.DataFrame:
                 "when_ranked_YM_DT": ranked.replace(day=1),
                 "live_title": s["title"],
                 "live_comment": comment,
-                "stats": s.get("stats", True),
                 "platform": platform,
                 "part": part,
                 "video": video.id,
@@ -91,10 +82,3 @@ def frame(streams: list[tuple[str, dict]]) -> pd.DataFrame:
                 "start": start,
             })
     return pd.DataFrame(rows)
-
-
-def for_plots(df: pd.DataFrame) -> pd.DataFrame:
-    """The rows the plots use (old do_plots.py): no cuts, no interludes, no ``stats: false`` streams."""
-    out = df[~df["songID"].str.startswith("cut")].query("rank != 'I'")
-    out = out[out["stats"]]
-    return out.sort_values("date_DT", ascending=False)

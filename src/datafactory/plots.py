@@ -1,21 +1,28 @@
 """Statistics plots for the website's statistics page (img/stats/*.png).
 
-``make_all(df, out_dir)`` draws every plot from the old DataFrame (``legacy_df``).
+``make_all(streams, folder)`` builds one table of the songs the plots count, then draws
+every plot from it, each in its own process.
 """
 
+from __future__ import annotations
+
+import calendar
+import datetime as dt
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from itertools import repeat
 from pathlib import Path
 
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
-import calendar
 import seaborn as sns
-import plothist
+import plothist  # noqa: F401 (its import sets the plot style)
 import numpy as np
 import pandas as pd
 
-out_dir = Path("plots")  # set by make_all
+from datafactory import model
 
 rank_list = ["S", "A+", "A", "B+", "B", "C+", "C", "D"]
 
@@ -31,7 +38,9 @@ rank_colors = {
     "D": "#A6A6A6",
 }
 
-# Youtube, Twitch, Live colors
+# Stream kinds (model.kind), in plot order, with their labels and colors
+kinds = ["youtube", "twitch", "public"]
+kind_labels = ["YouTube", "Twitch", "Live"]
 custom_colors = [
     (255 / 255, 99 / 255, 71 / 255),
     (128 / 255, 54 / 255, 255 / 255),
@@ -39,475 +48,190 @@ custom_colors = [
 ]
 
 
-def make_length_plot(df, plot_type="timing"):
-    """
-    Generates a plot for song lengths or stream lengths.
+def _month(date: dt.date) -> dt.datetime:
+    return dt.datetime(date.year, date.month, 1)
 
-    Parameters:
-    df (pd.DataFrame): The DataFrame containing song data.
-    plot_type (str): The type of plot to generate ('timing' or 'stream_length').
-    """
-    df["length_minutes"] = df["length_DT"].dt.seconds // 60
-    df["length_seconds"] = df["length_DT"].dt.seconds % 60
 
-    if plot_type == "timing":
-        grouped = (
-            df[["length_minutes", "length_seconds", "date_YM_DT"]]
-            .groupby("date_YM_DT")
-            .mean()
-        )
-        ylabel = "Mean song length / stream (min)"
-        output_file = out_dir / "live_song_length.png"
-    else:
-        grouped = (
-            df[["date_YM_DT", "length_DT"]].groupby("date_YM_DT").sum()
-            / df.drop_duplicates("htmlID")[["date_YM_DT", "length_DT"]]
-            .groupby("date_YM_DT")
-            .count()
-        )
-        grouped["length_minutes"] = grouped["length_DT"].dt.seconds // 60
-        grouped["length_seconds"] = grouped["length_DT"].dt.seconds % 60
-        ylabel = "Mean stream length (min)"
-        output_file = out_dir / "live_stream_length.png"
+def table(streams: list[tuple[str, dict]]) -> pd.DataFrame:
+    """One row per song the plots count: published streams whose ``stats`` isn't false,
+    without interludes. Columns: stream (ID), month and ranked_month (first day of the
+    month), kind, rank (``rank_true`` or ``rank``), seconds (the song's length)."""
+    rows = []
+    for sid, s in streams:
+        if s.get("draft") or s.get("stats") is False:
+            continue
+        month, ranked = _month(s["date"]), _month(s["ranked"])
+        kind = model.kind(model.platform_of(s), s.get("public", False))
+        for song in s["songs"]:
+            rank = song.get("rank_true", song["rank"])
+            if rank != "I":
+                rows.append({"stream": sid, "month": month, "ranked_month": ranked, "kind": kind,
+                             "rank": rank, "seconds": model.song_seconds(song) or 0})
+    return pd.DataFrame(rows, columns=["stream", "month", "ranked_month", "kind", "rank", "seconds"])
 
-    grouped = grouped.reset_index()
-    grouped["date_YM_DT"] = grouped["date_YM_DT"].dt.strftime("%Y-%m-%d")
-    dates = pd.to_datetime(grouped["date_YM_DT"])
-    normalized_lengths = (
-        grouped["length_minutes"] - grouped["length_minutes"].min()
-    ) / (grouped["length_minutes"].max() - grouped["length_minutes"].min())
-    colormap = plt.cm.YlOrRd
 
-    fig, ax = plt.subplots(figsize=(7, 5))
+def _per_stream(df: pd.DataFrame) -> pd.Series:
+    """Number of streams per month."""
+    return df.drop_duplicates("stream").groupby("month").size()
+
+
+def _monthly_bars(values: pd.Series, ylabel: str, colormap, path: Path, figsize=None) -> None:
+    """One bar per month (as wide as the month), colored by its value."""
+    dates = values.index
+    normalized = (values - values.min()) / (values.max() - values.min())
+    fig, ax = plt.subplots(figsize=figsize)
     widths = [calendar.monthrange(date.year, date.month)[1] for date in dates]
-    plt.bar(
-        dates,
-        grouped["length_minutes"],
-        color=colormap(normalized_lengths),
-        width=widths,
-    )
-
+    ax.bar(dates, values, color=colormap(normalized), width=widths)
     ax.set_xlabel("Date")
     ax.set_ylabel(ylabel)
     ax.xaxis.set_major_locator(mdates.AutoDateLocator())
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
     plt.xticks(rotation=45)
-    plt.savefig(output_file, bbox_inches="tight")
+    fig.savefig(path, bbox_inches="tight")
+    plt.close(fig)
 
 
-def make_nsongs_plot(df):
-    """
-    Generates a bar plot for the number of songs per rank.
+def make_song_length(df: pd.DataFrame, folder: Path) -> None:
+    """Mean song length per month, in whole minutes."""
+    minutes = (df["seconds"] // 60).groupby(df["month"]).mean()
+    _monthly_bars(minutes, "Mean song length / stream (min)", plt.cm.YlOrRd,
+                  folder / "live_song_length.png", figsize=(7, 5))
 
-    Parameters:
-    df (pd.DataFrame): The DataFrame containing song data.
 
-    Writes:
-    A bar plot saved as 'plots/rank_nsong.png' showing the number of songs for each rank.
-    """
-    values = [len(df.query(f"rank == '{rank}'")) for rank in rank_list]
-    colors = [rank_colors[rank] for rank in rank_list]
+def make_stream_length(df: pd.DataFrame, folder: Path) -> None:
+    """Mean stream length per month (music only), in whole minutes."""
+    minutes = df.groupby("month")["seconds"].sum() / _per_stream(df) // 60
+    _monthly_bars(minutes, "Mean stream length (min)", plt.cm.YlOrRd,
+                  folder / "live_stream_length.png", figsize=(7, 5))
+
+
+def make_song_number(df: pd.DataFrame, folder: Path) -> None:
+    """Mean number of songs per stream, per month."""
+    songs = df.groupby("month").size() / _per_stream(df)
+    _monthly_bars(songs, "Mean song number / stream", plt.cm.Wistia, folder / "live_song_number.png")
+
+
+def make_rank_nsong(df: pd.DataFrame, folder: Path) -> None:
+    """Number of songs per rank."""
+    values = [(df["rank"] == rank).sum() for rank in rank_list]
     fig, ax = plt.subplots()
-    plt.bar(rank_list, values, color=colors)
-    plt.xlabel("Rank")
-    plt.ylabel("Number of songs")
-    plt.savefig(out_dir / "rank_nsong.png", bbox_inches="tight")
+    ax.bar(rank_list, values, color=[rank_colors[rank] for rank in rank_list])
+    ax.set_xlabel("Rank")
+    ax.set_ylabel("Number of songs")
+    fig.savefig(folder / "rank_nsong.png", bbox_inches="tight")
+    plt.close(fig)
 
 
-def make_count_plot(df):
-    """
-    Generates a plot for the number of songs or the number of songs per rank.
-
-    Parameters:
-    df (pd.DataFrame): The DataFrame containing song data.
-    plot_type (str): The type of plot to generate ('nsongs' or 'rank_nsong').
-    """
-    grouped = (
-        df[["date_YM_DT", "songID"]].groupby("date_YM_DT").count()
-        / df.drop_duplicates("htmlID")[["date_YM_DT", "songID"]]
-        .groupby("date_YM_DT")
-        .count()
-    )
-    ylabel = "Mean song number / stream"
-    output_file = out_dir / "live_song_number.png"
-
-    grouped = grouped.reset_index()
-    grouped["date_YM_DT"] = grouped["date_YM_DT"].dt.strftime("%Y-%m-%d")
-    dates = pd.to_datetime(grouped["date_YM_DT"])
-    normalized_lengths = (grouped["songID"] - grouped["songID"].min()) / (
-        grouped["songID"].max() - grouped["songID"].min()
-    )
-    colormap = plt.cm.Wistia
-
+def make_nstreams(df: pd.DataFrame, folder: Path) -> None:
+    """Number of streams per month, stacked by kind."""
+    counts = (df.drop_duplicates("stream").groupby(["month", "kind"]).size()
+              .unstack(fill_value=0).reindex(columns=kinds, fill_value=0))
+    dates = counts.index
+    widths = [calendar.monthrange(date.year, date.month)[1] - 7 for date in dates]
     fig, ax = plt.subplots()
-    widths = [calendar.monthrange(date.year, date.month)[1] for date in dates]
-    ax.bar(dates, grouped["songID"], color=colormap(normalized_lengths), width=widths)
-
-    ax.set_xlabel("Date")
-    ax.set_ylabel(ylabel)
-    ax.xaxis.set_major_locator(mdates.AutoDateLocator())
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
-    plt.xticks(rotation=45)
-    plt.savefig(output_file, bbox_inches="tight")
-
-
-def make_livetype_plot(df):
-    """
-    Generates a stacked bar plot for the number of streams per media type over time.
-
-    Parameters:
-    df (pd.DataFrame): The DataFrame containing stream data.
-
-    Writes:
-    A stacked bar plot saved as 'plots/nstreams_stacked_bar_plot.png' showing the number of streams per media type.
-    """
-    # Define media types and colors
-    media_types = ["YouTube", "Twitch", "Live"]
-    colors = custom_colors
-
-    # Group by "date_YM_DT" and calculate the count of htmlIDs for each media type
-    grouped = {
-        media: df.query(f"media == '{media}'")
-        .drop_duplicates("htmlID")[["date_YM_DT", "htmlID"]]
-        .groupby("date_YM_DT")
-        .count()
-        .reset_index()
-        for media in media_types
-    }
-
-    # Format dates
-    for media in media_types:
-        grouped[media]["date_YM_DT"] = grouped[media]["date_YM_DT"].dt.strftime(
-            "%Y-%m-%d"
-        )
-
-    # Combine the date columns of all groups and take unique values
-    dates = pd.concat([grouped[media]["date_YM_DT"] for media in media_types]).unique()
-    dates_for_plot = pd.to_datetime(dates)
-    widths = [
-        calendar.monthrange(date.year, date.month)[1] - 7 for date in dates_for_plot
-    ]
-
-    # Create arrays to store the stream counts for each media type
-    songs = {media: [] for media in media_types}
-
-    # Retrieve the corresponding stream counts for each media type
-    for date in dates:
-        for media in media_types:
-            if date in grouped[media]["date_YM_DT"].values:
-                songs[media].append(
-                    grouped[media][grouped[media]["date_YM_DT"] == date]["htmlID"].iloc[
-                        0
-                    ]
-                )
-            else:
-                songs[media].append(0)
-
-    # Convert the arrays to numpy arrays
-    songs = {media: np.array(songs[media]) for media in media_types}
-
-    # Plot the data as a stacked bar plot
-    fig, ax = plt.subplots()
-
-    bottom = np.zeros(len(dates_for_plot))
-    for i, media in enumerate(media_types):
-        bar = ax.bar(
-            dates_for_plot,
-            songs[media],
-            bottom=bottom,
-            color=colors[i],
-            width=widths,
-            edgecolor="black",
-            linewidth=0.4,
-        )
-        bottom += songs[media]
-        ymax = max(bottom)
-
+    bottom = np.zeros(len(dates))
+    for kind, color in zip(kinds, custom_colors):
+        ax.bar(dates, counts[kind], bottom=bottom, color=color, width=widths, edgecolor="black", linewidth=0.4)
+        bottom += counts[kind].to_numpy()
     ax.set_xlabel("Date")
     ax.set_ylabel("Number of streams")
-    ax.set_ylim(0, ymax + 1)
-
-    # Format x-axis ticks as dates
+    ax.set_ylim(0, max(bottom) + 1)
     ax.xaxis.set_major_locator(mdates.AutoDateLocator())
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
     plt.xticks(rotation=45)
-
-    # Create custom legend handles
-    legend_handles = [plt.Rectangle((0, 0), 1, 1, color=color) for color in colors]
-    legend_labels = media_types
-
-    plt.legend(legend_handles, legend_labels, loc="upper right")
-
-    # Save the plot
-    plt.savefig(out_dir / "nstreams_stacked_bar_plot.png", bbox_inches="tight")
+    ax.legend([plt.Rectangle((0, 0), 1, 1, color=color) for color in custom_colors], kind_labels,
+              loc="upper right")
+    fig.savefig(folder / "nstreams_stacked_bar_plot.png", bbox_inches="tight")
+    plt.close(fig)
 
 
-def make_rank_plots(df, rank="high"):
-    """
-    Generates a heatmap plot for the percentage of songs with specified ranks over time.
+def _bars_by_kind(values: pd.DataFrame, ylabel: str, path: Path) -> None:
+    """Per rank, one bar per kind of stream. ``values``: ranks x kinds."""
+    group_width, n = 0.7, len(kinds)
+    x = np.arange(len(rank_list))
+    fig, ax = plt.subplots()
+    for i, rank in enumerate(rank_list):
+        for j, (kind, color) in enumerate(zip(kinds, custom_colors)):
+            ax.bar(x[i] - group_width / 3 + j * group_width / n, values.loc[rank, kind],
+                   width=group_width / n, color=color)
+    ax.set_xlabel("Rank")
+    ax.set_ylabel(ylabel)
+    ax.legend([plt.Rectangle((0, 0), 1, 1, color=color) for color in custom_colors], kind_labels,
+              loc="upper right")
+    plt.xticks(x, rank_list)
+    fig.savefig(path, bbox_inches="tight")
+    plt.close(fig)
 
-    Parameters:
-    df (pd.DataFrame): The DataFrame containing song data.
-    rank (str): The rank category to plot ('high', 'mid', 'low').
 
-    Writes:
-    A heatmap plot saved as 'plots/rank_heatmap_{rank}.png' showing the percentage of songs with specified ranks.
-    """
-    rank_queries = {
-        "high": "rank == 'S' or rank == 'A+' or rank == 'A'",
-        "mid": "rank == 'B+' or rank == 'B'",
-        "low": "rank == 'C+' or rank == 'C' or rank == 'D'",
-    }
-    cmap = {"high": "YlOrRd", "mid": "YlGn", "low": "Blues"}
-    rank_txt = {"high": "S, A+ or A", "mid": "B+ or B", "low": "C+, C or D"}
+def make_rank_streamtype(df: pd.DataFrame, folder: Path) -> None:
+    """Share of each rank among the songs of each kind of stream, in percent."""
+    counts = pd.crosstab(df["rank"], df["kind"]).reindex(index=rank_list, columns=kinds, fill_value=0)
+    _bars_by_kind(counts * 100 / df.groupby("kind").size().reindex(kinds), "Percentage",
+                  folder / "rank_nsong_streamtype.png")
 
-    if rank not in rank_queries:
-        raise ValueError(f"Invalid rank: {rank}")
 
-    query = rank_queries.get(rank, "rank == 'S' or rank == 'A+' or rank == 'A'")
-    percentage_df = (
-        df[["date_YM_DT", "when_ranked_YM_DT", "rank"]]
-        .query(query)
-        .groupby(["date_YM_DT", "when_ranked_YM_DT"])
-        .count()
-        / df[["date_YM_DT", "when_ranked_YM_DT", "rank"]]
-        .groupby(["date_YM_DT", "when_ranked_YM_DT"])
-        .count()
-    )
+def make_rank_length_streamtype(df: pd.DataFrame, folder: Path) -> None:
+    """Mean song length per rank and kind of stream, in minutes."""
+    means = df.groupby(["rank", "kind"])["seconds"].mean().unstack().reindex(index=rank_list, columns=kinds)
+    _bars_by_kind(means / 60, "Mean song length (minute)", folder / "rank_length_streamtype.png")
 
-    df = df[["date_YM_DT", "when_ranked_YM_DT"]]
 
-    # Merge the percentage data with the df DataFrame
-    df = pd.merge(df, percentage_df, on=["date_YM_DT", "when_ranked_YM_DT"], how="left")
+RANK_GROUPS = {  # heatmap name: ranks, colormap, legend text
+    "high": (["S", "A+", "A"], "YlOrRd", "S, A+ or A"),
+    "mid": (["B+", "B"], "YlGn", "B+ or B"),
+    "low": (["C+", "C", "D"], "Blues", "C+, C or D"),
+}
 
-    # Multiply rank column by 100 to get percentage values
-    df["rank"] = df["rank"] * 100
 
-    # Convert 'date_YM_DT' to month-year format
-    df["date_YM_DT"] = df["date_YM_DT"].dt.strftime("%Y-%m")
-    df["when_ranked_YM_DT"] = df["when_ranked_YM_DT"].dt.strftime("%Y-%m")
+def make_rank_heatmap(df: pd.DataFrame, folder: Path, group: str) -> None:
+    """Per stream month (x) and ranking month (y): the share of songs with a rank of the group,
+    in percent. A cell without any such song stays empty."""
+    ranks, cmap, text = RANK_GROUPS[group]
+    keys = [df["ranked_month"].dt.strftime("%Y-%m"), df["month"].dt.strftime("%Y-%m")]
+    share = df["rank"].isin(ranks).groupby(keys).mean() * 100
+    grid = share[share > 0].unstack().sort_index(axis=1)  # columns come in order of appearance
 
-    # Pivot the filtered DataFrame to create a 2D grid for the heatmap
-    pivot_df = df.pivot_table(
-        index="when_ranked_YM_DT", columns="date_YM_DT", values="rank"
-    )
-
-    # Set up the plot
     fig, ax = plt.subplots(figsize=(23, 9))
-
-    # Create the heatmap using seaborn
-    sns.heatmap(pivot_df, annot=True, fmt=".0f", linewidths=0, cmap=cmap[rank], ax=ax)
-
+    sns.heatmap(grid, annot=True, fmt=".0f", linewidths=0, cmap=cmap, ax=ax)
     ax.invert_yaxis()
-    # Add grid lines below the data
     ax.set_axisbelow(True)
-
-    # Customize the grid lines
     ax.grid(True, linestyle="--", linewidth=0.5, color="gray", axis="both", zorder=0)
-
-    # Add a colorbar
     cbar = ax.collections[0].colorbar
-    cbar.set_label(f"Percentage of songs with rank {rank_txt[rank]} in the stream")
-
+    cbar.set_label(f"Percentage of songs with rank {text} in the stream")
     cbar.ax.set_ylabel(cbar.ax.get_ylabel(), rotation=-90)
     cbar.ax.yaxis.set_label_coords(2.6, 0.5)
-
-    # Set the axis labels
     ax.set_xlabel("Date of the stream")
     ax.set_ylabel("Date when I ranked the stream")
     plt.xticks(rotation=80)
-
-    ax.set_xticklabels(ax.get_xticklabels())
-    ax.set_yticklabels(ax.get_yticklabels())
-
-    # Show the plot
-    fig.savefig(out_dir / f"rank_heatmap_{rank}.png", bbox_inches="tight")
+    fig.savefig(folder / f"rank_heatmap_{group}.png", bbox_inches="tight")
+    plt.close(fig)
 
 
-def make_streamtype_plot(df, plot_type="rank"):
-    """
-    Generates a plot for the number of songs per rank or tempo for each stream type.
-
-    Parameters:
-    df (pd.DataFrame): The DataFrame containing song data.
-    plot_type (str): The type of plot to generate ('rank' or 'tempo').
-    """
-    if plot_type == "rank":
-        categories = rank_list
-        ylabel = "Percentage"
-        output_file = out_dir / "rank_nsong_streamtype.png"
-        category_ticks = categories
-    else:
-        categories = [["Slow", "Smed"], ["Med"], ["Fmed", "Fast"]]
-        ylabel = "Percentage"
-        output_file = out_dir / "tempo_nsong_streamtype.png"
-        category_ticks = ["Slow or Smed", "Med", "Fmed or Fast"]
-
-    values = []
-    for category in categories:
-        category_values = []
-        for media in ["YouTube", "Twitch", "Live"]:
-            if plot_type == "rank":
-                category_values.append(
-                    len(df.query(f"rank == '{category}' and media == '{media}'"))
-                    * 100
-                    / len(df.query(f"media == '{media}'"))
-                )
-            else:
-                category_values.append(
-                    len(df.query(f"tempo in {category} and media == '{media}'"))
-                    * 100
-                    / len(df.query(f"media == '{media}'"))
-                )
-        values.append(category_values)
-
-    colors = [custom_colors for _ in range(len(categories))]
-    fig, ax = plt.subplots()
-    num_bars = len(values[0])
-    bar_width = 0.7
-    x = np.arange(len(categories))
-
-    ymax = 0
-    for i, category in enumerate(categories):
-        offset = -bar_width / 3
-        for j in range(num_bars):
-            bar = plt.bar(
-                x[i] + offset + j * bar_width / num_bars,
-                values[i][j],
-                width=bar_width / num_bars,
-                color=colors[i][j],
-            )
-            max_height = max([rect.get_height() for rect in bar])
-            if max_height > ymax:
-                ymax = max_height
-
-    plt.ylabel(ylabel)
-    plt.xlabel("Rank" if plot_type == "rank" else "Tempo")
-    if plot_type != "rank":
-        plt.ylim(0, ymax + ymax * 0.15)
-    legend_handles = [plt.Rectangle((0, 0), 1, 1, color=color) for color in colors[0]]
-    plt.legend(legend_handles, ["YouTube", "Twitch", "Live"], loc="upper right")
-    plt.xticks(x, category_ticks)
-    plt.savefig(output_file, bbox_inches="tight")
+PLOTS = {  # file name: how to draw it
+    "live_song_length.png": (make_song_length,),
+    "live_stream_length.png": (make_stream_length,),
+    "live_song_number.png": (make_song_number,),
+    "rank_nsong.png": (make_rank_nsong,),
+    "rank_nsong_streamtype.png": (make_rank_streamtype,),
+    "nstreams_stacked_bar_plot.png": (make_nstreams,),
+    "rank_length_streamtype.png": (make_rank_length_streamtype,),
+    "rank_heatmap_high.png": (make_rank_heatmap, "high"),
+    "rank_heatmap_mid.png": (make_rank_heatmap, "mid"),
+    "rank_heatmap_low.png": (make_rank_heatmap, "low"),
+}
 
 
-def make_rank_length_streamtype(df):
-    """
-    Generates a bar plot showing the mean song length for each rank and media type.
-
-    Parameters:
-    df (pd.DataFrame): The DataFrame containing song data.
-
-    Writes:
-    A bar plot saved as 'plots/rank_length_streamtype.png' showing the mean song length for each rank and media type.
-    """
-    values = []
-
-    # Calculate mean song length for each rank and media type
-    for rank in rank_list:
-        rank_values = []
-        for media in ["YouTube", "Twitch", "Live"]:
-            rank_values.append(
-                df.query(f"rank == '{rank}' and media =='{media}' ")["length_DT"].mean()
-            )
-        values.append(rank_values)
-
-    # Assign colors for each category
-    colors = []
-    for i in range(len(rank_list)):
-        colors.append(custom_colors)
-
-    fig, ax = plt.subplots()
-    num_bars = len(values[0])
-    bar_width = 0.7
-    x = np.arange(len(rank_list))
-
-    # Plot the data as a bar plot
-    for i, category in enumerate(rank_list):
-        offset = -bar_width / 3
-        for j in range(num_bars):
-            numerical_value = values[i][j].total_seconds() / 60
-            plt.bar(
-                x[i] + offset + j * bar_width / num_bars,
-                numerical_value,
-                width=bar_width / num_bars,
-                color=colors[i][j],
-            )
-
-    plt.xlabel("Rank")
-    plt.ylabel("Mean song length (minute)")
-
-    # Create custom legend handles
-    legend_handles = [plt.Rectangle((0, 0), 1, 1, color=color) for color in colors[0]]
-
-    plt.legend(legend_handles, ["YouTube", "Twitch", "Live"], loc="upper right")
-    plt.xticks(x, rank_list)
-    plt.savefig(out_dir / "rank_length_streamtype.png", bbox_inches="tight")
+def _draw(name: str, df: pd.DataFrame, folder: Path) -> None:
+    make, *args = PLOTS[name]
+    make(df, folder, *args)
 
 
-def make_tempo_nsong(df):
-    """
-    Generates a bar plot showing the number of songs for each tempo category.
-
-    Parameters:
-    df (pd.DataFrame): The DataFrame containing song data.
-
-    Writes:
-    A bar plot saved as 'plots/tempo_nsong.png' showing the number of songs for each tempo category.
-    """
-    # Define the categories and their corresponding values
-    tempos = ["Slow or Smed", "Med", "Fmed or Fast"]
-    values = []
-    fig, ax = plt.subplots()
-
-    # Calculate the number of songs for each tempo category
-    values.append(len(df.query(f"tempo == 'Slow' or tempo == 'Smed'")))
-    values.append(len(df.query(f"tempo == 'Med'")))
-    values.append(len(df.query(f"tempo == 'Fmed' or tempo == 'Fast'")))
-
-    # Plot the bar graph with custom colors
-    plt.bar(tempos, values)
-
-    # Set labels and title
-    plt.xlabel("Tempo")
-    plt.ylabel("Number of songs")
-    # plt.title('Bar Graph')
-
-    # Rotate the x-axis labels if needed
-    # plt.xticks(rotation=45)
-
-    plt.savefig(out_dir / "tempo_nsong.png", bbox_inches="tight")
-
-
-def make_all(df, out_dir_=None):
-    """Every plot of the statistics page (the old do_plots.py). ``df``: legacy_df.for_plots().
-    Returns the files written."""
-    global out_dir
-    out_dir = Path(out_dir_ or out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    df = df.copy()
-    make_length_plot(df, plot_type="timing")
-    make_length_plot(df, plot_type="stream_length")
-    make_count_plot(df)
-    make_nsongs_plot(df)
-    make_streamtype_plot(df, plot_type="rank")
-    make_livetype_plot(df)
-    make_rank_length_streamtype(df)
-    for rank in ("high", "mid", "low"):
-        make_rank_plots(df, rank=rank)
-    plt.close("all")
-    return [out_dir / name for name in PLOT_FILES]
-
-
-PLOT_FILES = [
-    "live_song_length.png",
-    "live_stream_length.png",
-    "live_song_number.png",
-    "rank_nsong.png",
-    "rank_nsong_streamtype.png",
-    "nstreams_stacked_bar_plot.png",
-    "rank_length_streamtype.png",
-    "rank_heatmap_high.png",
-    "rank_heatmap_mid.png",
-    "rank_heatmap_low.png",
-]
+def make_all(streams: list[tuple[str, dict]], folder: Path) -> tuple[list[Path], pd.DataFrame]:
+    """Every plot of the statistics page, drawn in parallel. Returns the files written and the
+    table they were drawn from."""
+    df = table(streams)
+    folder.mkdir(parents=True, exist_ok=True)
+    # fork: the workers start with matplotlib already imported
+    with ProcessPoolExecutor(len(PLOTS), mp_context=multiprocessing.get_context("fork")) as pool:
+        list(pool.map(_draw, PLOTS, repeat(df), repeat(folder)))
+    return [folder / name for name in PLOTS], df
