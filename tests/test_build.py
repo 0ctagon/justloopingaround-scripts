@@ -52,6 +52,14 @@ def test_album_json():
     assert (bare["comment"], bare["picture_link"]) == ("-", None)
 
 
+def test_stats_false_is_in_the_json_only_when_false():
+    left_out = build.album_json(SID, stream(stats=False), {})
+    assert left_out["stats"] is False
+    assert list(left_out)[:5] == ["id", "platform", "public", "stats", "title"]
+    for record in (stream(), stream(stats=True)):
+        assert "stats" not in build.album_json(SID, record, {})
+
+
 @pytest.mark.parametrize("url, start, song_url", [
     (URL, "1h02m10s", "https://youtu.be/AAAAAAAAAAA?t=3730"),
     ("https://youtu.be/AAAAAAAAAAA?t=99", "5m03s", "https://youtu.be/AAAAAAAAAAA?t=303"),

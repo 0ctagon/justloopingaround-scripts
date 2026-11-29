@@ -390,7 +390,7 @@ function renderInfo() {
         dateInput("date"),
         h("span", { class: "muted", "data-lf": "ranked" }, "ranked"), dateInput("ranked"),
         checkbox("public", () => S.public === true, (v) => (S.public = v), "with an audience (the old Live category)"),
-        checkbox("stats", () => S.stats !== false, (v) => (S.stats = v), "counted in the plots")),
+        checkbox("stats", () => S.stats !== false, (v) => (S.stats = v), "counted in the plots and the game")),
       h("label", { class: "top", "data-lf": "comment" }, "comment"), pair(S, "comment", { scope, area: true }),
       h("label", { class: "top", "data-lf": "urls" }, urls.length > 1 ? "parts" : "video"),
       h("ol", { class: "urls", "data-f": "urls" }, urls.map((u) => h("li", {}, h("a", { href: u, target: "_blank", rel: "noreferrer" }, u))))),

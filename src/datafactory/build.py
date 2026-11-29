@@ -58,13 +58,17 @@ def song_json(song: dict, platform: str, videos: list[model.Video]) -> dict:
 
 
 def album_json(sid: str, stream: dict, thumbnails: dict[str, str]) -> dict:
-    """One album of the JSON. ``picture_link`` is None when the cache has no thumbnail."""
+    """One album of the JSON. ``picture_link`` is None when the cache has no thumbnail; ``stats`` only when false."""
     videos = [model.parse_video_url(u) for u in stream["urls"]]
     platform = model.platform_of(stream)
-    return {
+    out = {
         "id": sid,
         "platform": platform,
         "public": stream.get("public", False),
+    }
+    if stream.get("stats") is False:
+        out["stats"] = False
+    return out | {
         "title": stream["title"],
         "date": _iso(stream["date"]),
         "ranked": _iso(stream["ranked"]),

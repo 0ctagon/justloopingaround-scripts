@@ -40,7 +40,7 @@
     "stats": {
       "type": "boolean",
       "default": true,
-      "description": "false for a stream whose video holds only cut excerpts of its songs (or almost only): left out of the plots."
+      "description": "false for a stream whose video holds only cut excerpts of its songs (or almost only): left out of the plots and the game."
     },
     "draft": {
       "type": "boolean",
@@ -137,7 +137,8 @@
       "properties": {
         "name": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Starting with \"(cut) \": an excerpt, left out of the game."
         },
         "part": {
           "type": "integer",
