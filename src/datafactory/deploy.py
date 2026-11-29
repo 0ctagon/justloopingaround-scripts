@@ -3,7 +3,9 @@
 dist/ is the website clone (without .git, other dot files and README.md), with
 its pages rendered from ``templates/`` and the texts of ``text/<language>.yaml``
 (the templates and texts themselves stay out), ``js/looper.js`` pointed at the
-DB file, ``out/db.json`` at that path, and the plots in ``img/stats/``. The
+DB file, ``out/db.json`` at that path, and the plots in ``img/stats/``. Each
+page links to the site's files with their versions (``?v=``), and looper.js to
+the DB with its version, so browsers fetch a file again as soon as it changes. The
 upload is manual: deploy lists the files that differ from what is on the
 server, and ``deploy --uploaded`` records dist/ as uploaded, so that the next
 deploy lists only what changed since.
@@ -14,8 +16,10 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import html.parser
 import json
 import os
+import posixpath
 import re
 import runpy
 import shutil
@@ -245,9 +249,77 @@ def fill_db_url(looper_js: str, location: str) -> str:
     return looper_js.replace(DB_URL, f'const dbUrl = "{encoded}", extractDb = atob;')
 
 
+def version(path: Path) -> str:
+    """A file's version in its address (``?v=``): the start of its SHA-256, so it changes with the file."""
+    return _digest(path)[:8]
+
+
+_LINK_ATTRIBUTES = ("src", "href")
+_ATTRIBUTE = re.compile(r"""(\s*)([^\s"'<>/=]+)(?:(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'=<>`]+))?""")
+
+
+def _local_file(root: Path, page: str, link: str) -> str | None:
+    """The file of the site a link of a page names, as a path from the site's root: only a relative
+    link without query or fragment to a file that is not a page."""
+    if not link or link.startswith(("/", "#")) or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", link) or any(
+            c in link for c in "?#&\\"):
+        return None
+    rel = posixpath.normpath(posixpath.join(posixpath.dirname(page), link))
+    if rel.startswith("../") or rel == ".." or rel.endswith(".html") or not (root / rel).is_file():
+        return None
+    return rel
+
+
+class _Tags(html.parser.HTMLParser):
+    """The start tags of a page as written, with where each starts (none from inside a script or a comment)."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.tags: list[tuple[tuple[int, int], str]] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((self.getpos(), self.get_starttag_text()))
+
+    handle_startendtag = handle_starttag
+
+
+def version_links(root: Path, page: str, text: str, versions: dict[str, str]) -> str:
+    """A page with ``?v=<version>`` after each ``src`` and ``href`` that names a file of the site
+    (a script, the stylesheet, an image), so a browser fetches the file again once it changes and
+    keeps its copy while it doesn't. ``versions`` caches each file's version."""
+    parser = _Tags()
+    parser.feed(text)
+    parser.close()
+    starts = [0] + [i + 1 for i, c in enumerate(text) if c == "\n"]
+    out, done = [], 0
+    for (line, column), tag in parser.tags:
+        at = starts[line - 1] + column
+        name_end = re.match(r"<[^\s/>]+", tag).end()
+        pieces, pos = [tag[:name_end]], name_end
+        while (m := _ATTRIBUTE.match(tag, pos)) and m.end() > pos:
+            value = m[4]
+            rel = None
+            if value is not None and m[2].lower() in _LINK_ATTRIBUTES:
+                quote = value[0] if value[0] in "\"'" else ""
+                link = value[1:-1] if quote else value
+                rel = _local_file(root, page, link)
+            if rel is not None:
+                if rel not in versions:
+                    versions[rel] = version(root / rel)
+                pieces.append(f"{m[1]}{m[2]}{m[3]}{quote}{link}?v={versions[rel]}{quote}")
+            else:
+                pieces.append(m.group())
+            pos = m.end()
+        pieces.append(tag[pos:])
+        out += [text[done:at], "".join(pieces)]
+        done = at + len(tag)
+    return "".join(out) + text[done:]
+
+
 def assemble(site: Path, files: list[str], pages: dict[str, str], dist: Path, location: str, db_json: Path,
              plots: list[Path]) -> None:
-    """Write dist/ from scratch (in a temporary folder first, so a failure leaves the old one)."""
+    """Write dist/ from scratch (in a temporary folder first, so a failure leaves the old one). The DB
+    address in looper.js and the pages' links to the site's files carry the files' versions."""
     both = sorted(set(files) & set(pages))
     if both:
         raise PageError([f"{rel}: both a file of the website clone and a page of its {TEMPLATES}/" for rel in both])
@@ -257,17 +329,23 @@ def assemble(site: Path, files: list[str], pages: dict[str, str], dist: Path, lo
     for rel in files:
         (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(site / rel, tmp / rel)
-    for rel, html in pages.items():
+    for rel, page in pages.items():
         (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp / rel).write_text(html, encoding="utf-8")
-    looper = tmp / LOOPER
-    looper.write_text(fill_db_url(looper.read_text(encoding="utf-8"), location), encoding="utf-8")
+        (tmp / rel).write_text(page, encoding="utf-8")
     target = tmp / location
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(db_json, target)
+    looper = tmp / LOOPER
+    looper.write_text(fill_db_url(looper.read_text(encoding="utf-8"), f"{location}?v={version(target)}"),
+                      encoding="utf-8")
     for png in plots:
         (tmp / STATS).mkdir(parents=True, exist_ok=True)
         shutil.copy2(png, tmp / STATS / png.name)
+    versions: dict[str, str] = {}
+    for rel in site_files(tmp, skip_root=()):
+        if rel.endswith(".html"):
+            path = tmp / rel
+            path.write_text(version_links(tmp, rel, path.read_text(encoding="utf-8"), versions), encoding="utf-8")
     if dist.exists():
         shutil.rmtree(dist)
     tmp.rename(dist)
@@ -313,9 +391,10 @@ class Changes:
 
 def compare(current: dict[str, str], server: dict[str, str] | None, location: str) -> Changes:
     """What to upload: the DB file first (the old site doesn't read it), then the scripts
-    (they switch the site to the new DB), then everything else."""
+    (they switch the site to the new DB), then the other files, and the pages last (a page
+    names its files' new versions: they must be on the server by then)."""
     server = server or {}
     upload = [(p, "new" if p not in server else "changed") for p in current if server.get(p) != current[p]]
-    upload.sort(key=lambda x: (x[0] != location, not x[0].startswith("js/"), x[0]))
+    upload.sort(key=lambda x: (x[0] != location, not x[0].startswith("js/"), x[0].endswith(".html"), x[0]))
     gone = sorted(p for p in server if p not in current)
     return Changes(upload, gone, sum(server.get(p) == h for p, h in current.items()))

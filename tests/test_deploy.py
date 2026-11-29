@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
+import re
 import shutil
 
 import pytest
@@ -54,6 +56,16 @@ def deploy(*args: str) -> int:
     return cli.main(["deploy", *args])
 
 
+def sha(path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:8]
+
+
+def db_address(dist) -> str:
+    """Where dist/'s looper.js fetches the DB, decoded as the site decodes it."""
+    looper = (dist / "js" / "looper.js").read_text(encoding="utf-8")
+    return base64.b64decode(re.search(r'const dbUrl = "([^"]*)", extractDb = atob;', looper)[1]).decode()
+
+
 def files(folder) -> list[str]:
     return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
 
@@ -66,8 +78,8 @@ def test_dist_is_the_site_with_the_db_and_the_plots(project, site, capsys):
     assert files(dist) == [DB_PATH, "img/stats/old_plot.png", "img/stats/rank_nsong.png", "index.html",
                            "js/looper.js", "js/pedal.js"]  # no dot files, no README.md
     looper = (dist / "js" / "looper.js").read_text(encoding="utf-8")
-    encoded = base64.b64encode(DB_PATH.encode()).decode()
-    assert f'const dbUrl = "{encoded}", extractDb = atob;' in looper
+    assert db_address(dist) == f"{DB_PATH}?v={sha(dist / DB_PATH)}"
+    assert looper.startswith('const dbUrl = "') and ', extractDb = atob;\n' in looper
     assert 'const dbUrl = "";' in (site / "js" / "looper.js").read_text(encoding="utf-8")  # the clone is untouched
     assert (dist / DB_PATH).read_bytes() == (project.root / "out" / "db.json").read_bytes()
     assert (dist / "img" / "stats" / "rank_nsong.png").read_bytes() == b"png"
@@ -171,11 +183,11 @@ def test_uploaded_then_only_the_changes_db_first_then_scripts(project, site, cap
     capsys.readouterr()
     assert deploy() == 0
     out = capsys.readouterr().out
-    assert upload_list(out) == [f"{DB_PATH}  changed, the DB", "js/pedal.js  changed", "about.html  new",
-                                "index.html  changed"]
+    assert upload_list(out) == [f"{DB_PATH}  changed, the DB", "js/looper.js  changed", "js/pedal.js  changed",
+                                "about.html  new", "index.html  changed"]  # looper.js: the DB's new version
     assert "━━ on the server, not in dist/ ━" in out
     assert "\n       img/stats/old_plot.png\n" in out
-    assert "  (2 files unchanged)\n" in out  # looper.js, rank_nsong.png
+    assert "  (1 files unchanged)\n" in out  # rank_nsong.png
 
 
 def test_server_compares_with_a_copy_of_the_server(project, site, tmp_path, capsys):
@@ -196,6 +208,84 @@ def test_server_compares_with_a_copy_of_the_server(project, site, tmp_path, caps
 
     assert deploy("--server", str(tmp_path / "nowhere")) == 2
     assert "✗ --server: not a folder: " in capsys.readouterr().err
+
+
+PAGE = """\
+<html><head><link rel="stylesheet" href="css/site.css"><link rel="icon" href='img/logo.png'>
+<script src="js/pedal.js" defer></script><script src="https://player.example/api.js"></script></head>
+<body><img class=pic src=img/logo.png alt="logo"><img src="img/missing.png"><img src="js/pedal.js?x=1">
+<a href="about">about</a> <a href="news.html">news</a> <a href="#top">top</a> <a href="https://example.org/a.png">a</a>
+<button onclick="window.location.href = 'js/pedal.js'">go</button>
+<!-- <img src="img/logo.png"> -->
+<script>const tag = '<img src="img/logo.png">';</script>
+</body></html>
+"""
+
+
+@pytest.fixture
+def linked(site):
+    """The fictional clone with a page that links to its files in every way, and a French copy of it."""
+    (site / "img" / "logo.png").write_bytes(b"logo")
+    (site / "css").mkdir()
+    (site / "css" / "site.css").write_text("body { color: red; }\n", encoding="utf-8")
+    (site / "index.html").write_text(PAGE, encoding="utf-8")
+    (site / "fr").mkdir()
+    (site / "fr" / "index.html").write_text(PAGE.replace('"css/', '"../css/').replace('"js/pedal', '"../js/pedal'),
+                                            encoding="utf-8")
+    cli.main(["build"])
+    return site
+
+
+def test_pages_link_to_the_versions_of_the_site_files(project, linked):
+    assert deploy() == 0
+    dist = project.root / "dist"
+    css, logo, pedal = sha(dist / "css/site.css"), sha(dist / "img/logo.png"), sha(dist / "js/pedal.js")
+    assert (dist / "index.html").read_text(encoding="utf-8") == f"""\
+<html><head><link rel="stylesheet" href="css/site.css?v={css}"><link rel="icon" href='img/logo.png?v={logo}'>
+<script src="js/pedal.js?v={pedal}" defer></script><script src="https://player.example/api.js"></script></head>
+<body><img class=pic src=img/logo.png?v={logo} alt="logo"><img src="img/missing.png"><img src="js/pedal.js?x=1">
+<a href="about">about</a> <a href="news.html">news</a> <a href="#top">top</a> <a href="https://example.org/a.png">a</a>
+<button onclick="window.location.href = 'js/pedal.js'">go</button>
+<!-- <img src="img/logo.png"> -->
+<script>const tag = '<img src="img/logo.png">';</script>
+</body></html>
+"""
+    french = (dist / "fr" / "index.html").read_text(encoding="utf-8")
+    assert f'href="../css/site.css?v={css}"' in french and f'src="../js/pedal.js?v={pedal}"' in french
+    assert (linked / "index.html").read_text(encoding="utf-8") == PAGE  # the clone is untouched
+
+
+def versions(page: str) -> dict[str, str]:
+    return dict(re.findall(r'"(?:\.\./)?([\w/.]+)\?v=([0-9a-f]{8})"', page))
+
+
+def test_a_changed_file_gets_a_new_version_an_unchanged_one_keeps_it(project, linked):
+    dist = project.root / "dist"
+    deploy()
+    before, db_before = versions((dist / "index.html").read_text(encoding="utf-8")), db_address(dist)
+    assert set(before) == {"css/site.css", "js/pedal.js"}
+    (linked / "css" / "site.css").write_text("body { color: blue; }\n", encoding="utf-8")
+    deploy()
+    after = versions((dist / "index.html").read_text(encoding="utf-8"))
+    assert after["css/site.css"] != before["css/site.css"] and after["js/pedal.js"] == before["js/pedal.js"]
+    assert db_address(dist) == db_before  # same DB, same address
+
+    project.write(SID, stream(songs=[song(rank="S")]))
+    cli.main(["build"])
+    deploy()
+    assert db_address(dist) != db_before and db_address(dist) == f"{DB_PATH}?v={sha(dist / DB_PATH)}"
+    assert versions((dist / "index.html").read_text(encoding="utf-8")) == after  # looper.js is not on this page
+
+
+def test_the_pages_come_last_in_the_upload_list(project, linked, capsys):
+    deploy()
+    deploy("--uploaded")
+    (linked / "img" / "logo.png").write_bytes(b"new logo")
+    (linked / "js" / "pedal.js").write_text(PEDAL + "// more\n", encoding="utf-8")
+    capsys.readouterr()
+    assert deploy() == 0
+    assert upload_list(capsys.readouterr().out) == ["js/pedal.js  changed", "img/logo.png  changed",
+                                                    "fr/index.html  changed", "index.html  changed"]
 
 
 BASE = """\

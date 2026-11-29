@@ -313,7 +313,7 @@ def cmd_deploy(args) -> int:
                         "before deploy --uploaded", "grey"))
         print(paint(f"  ({changes.same} files unchanged)", "grey"))
     print()
-    first = ("Upload all of dist/ to the server (the DB first, then js/)" if server is None else
+    first = ("Upload all of dist/ to the server (the DB first, then js/, the pages last)" if server is None else
              "Copy each file above from dist/ to the same path on the server (FTP, replacing it), top to bottom")
     print(paint(f"{first}, then run ", "grey") + paint("datafactory deploy --uploaded", "bold")
           + paint(" so the next deploy lists only what changes after this.", "grey"))
