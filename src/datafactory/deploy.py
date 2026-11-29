@@ -1,10 +1,12 @@
 """``datafactory deploy``: dist/, the site as it goes on the server.
 
 dist/ is the website clone (without .git, other dot files and README.md), with
-``js/looper.js`` pointed at the DB file, ``out/db.json`` at that path, and the
-plots in ``img/stats/``. The upload is manual: deploy lists the files that
-differ from what is on the server, and ``deploy --uploaded`` records dist/ as
-uploaded, so that the next deploy lists only what changed since.
+its pages rendered from ``templates/`` and the texts of ``text/<language>.yaml``
+(the templates and texts themselves stay out), ``js/looper.js`` pointed at the
+DB file, ``out/db.json`` at that path, and the plots in ``img/stats/``. The
+upload is manual: deploy lists the files that differ from what is on the
+server, and ``deploy --uploaded`` records dist/ as uploaded, so that the next
+deploy lists only what changed since.
 """
 
 from __future__ import annotations
@@ -17,8 +19,12 @@ import os
 import re
 import runpy
 import shutil
+import traceback
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+import jinja2
+import yaml
 
 from datafactory import config, model
 
@@ -26,10 +32,20 @@ LOOPER = "js/looper.js"
 STATS = "img/stats"
 DB_URL = 'const dbUrl = "";'  # in js/looper.js, filled in here
 UPLOADED = config.OUT / "deployed.json"  # dist/ as recorded by deploy --uploaded
+TEMPLATES = "templates"  # in the website clone: one template per page
+TEXTS = "text"  # in the website clone: <language>.yaml, the texts of the pages in that language
 
 
 class DeployError(Exception):
     pass
+
+
+class PageError(DeployError):
+    """The website's pages can't be rendered: one line per problem."""
+
+    def __init__(self, problems: list[str]):
+        super().__init__("\n".join(problems))
+        self.problems = problems
 
 
 # --- inputs -----------------------------------------------------------------------------
@@ -86,6 +102,11 @@ def site_files(root: Path, skip_root: tuple[str, ...] = ("README.md",)) -> list[
     return sorted(out)
 
 
+def website_files(site: Path) -> list[str]:
+    """The files of the website clone that go into dist/ as they are: not the templates and texts."""
+    return [rel for rel in site_files(site) if rel.split("/")[0] not in (TEMPLATES, TEXTS)]
+
+
 # --- checks -----------------------------------------------------------------------------
 
 _OBJECT = re.compile(r"\{[^{}]*\}")  # an innermost {...}: the entries of hallOfFameCategories, jukeboxSongsList
@@ -125,6 +146,94 @@ def stream_references(root: Path, files: list[str], albums: list[dict]) -> list[
     return problems
 
 
+# --- pages ------------------------------------------------------------------------------
+
+
+def _load_texts(site: Path, file: Path) -> dict:
+    rel = file.relative_to(site).as_posix()
+    try:
+        texts = yaml.safe_load(file.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        raise PageError([f"{rel}: not valid YAML: {e}"]) from None
+    if not isinstance(texts, dict):
+        raise PageError([f"{rel}: must be a mapping of texts"])
+    folder, pages = texts.get("folder"), texts.get("pages")
+    problems = []
+    if not isinstance(folder, str) or folder.startswith("/") or ".." in PurePosixPath(folder).parts:
+        problems.append(f"{rel}: folder must be where these pages go in the site (. for its root)")
+    if not isinstance(pages, list) or not all(isinstance(p, str) for p in pages):
+        problems.append(f"{rel}: pages must list the pages in this language (templates/<page>.html)")
+    else:
+        problems += [f"{rel}: no {TEMPLATES}/{p}.html for the page {p}" for p in pages
+                     if not (site / TEMPLATES / f"{p}.html").is_file()]
+    if problems:
+        raise PageError(problems)
+    return texts
+
+
+def text_problems(ref_name: str, ref: dict, name: str, other: dict, where: str = "") -> list[str]:
+    """Every text file has the keys of the first one, in the same order: one line per difference."""
+    problems = [f"{name} has no {where}{k} ({ref_name} has it)" for k in ref if k not in other]
+    problems += [f"{ref_name} has no {where}{k} ({name} has it)" for k in other if k not in ref]
+    a, b = [k for k in ref if k in other], [k for k in other if k in ref]
+    if a != b:
+        i = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
+        problems.append(f"{name}: {where}{b[i]} comes where {ref_name} has {where}{a[i]} "
+                        f"(the text files keep their keys in the same order)")
+    for k in a:
+        if isinstance(ref[k], dict) and isinstance(other[k], dict):
+            problems += text_problems(ref_name, ref[k], name, other[k], f"{where}{k}.")
+        elif isinstance(ref[k], dict) or isinstance(other[k], dict):
+            problems.append(f"{name}: {where}{k} is {'not ' if isinstance(ref[k], dict) else ''}a group of texts "
+                            f"as in {ref_name}")
+    return problems
+
+
+def _template_line(e: Exception, site: Path) -> str:
+    if isinstance(e, jinja2.TemplateSyntaxError) and e.filename:
+        return f"{Path(e.filename).relative_to(site).as_posix()}:{e.lineno}"
+    templates = str(site / TEMPLATES)
+    frames = [f for f in traceback.extract_tb(e.__traceback__) if f.filename.startswith(templates)]
+    return f"{Path(frames[-1].filename).relative_to(site).as_posix()}:{frames[-1].lineno}" if frames else TEMPLATES
+
+
+def render_pages(site: Path) -> dict[str, str]:
+    """The website's pages, path in the site -> HTML: for each ``text/<language>.yaml``, every page it
+    lists in ``pages`` rendered from ``templates/<page>.html`` into its ``folder``. A template gets
+    ``t`` (the language's texts), ``p`` (the texts under the page's name, if any), ``page``, ``lang``,
+    ``root`` (the way back to the site's root), ``folders`` (language -> its folder, as a URL prefix)
+    and ``translated`` (the page exists in another language). No templates/ and no text/: no pages."""
+    if not (site / TEMPLATES).is_dir() and not (site / TEXTS).is_dir():
+        return {}
+    files = sorted((site / TEXTS).glob("*.yaml"))
+    if not (site / TEMPLATES).is_dir() or not files:
+        raise PageError([f"the website clone needs both {TEMPLATES}/ and {TEXTS}/<language>.yaml for its pages"])
+    names = {f.stem: f.relative_to(site).as_posix() for f in files}
+    languages = {f.stem: _load_texts(site, f) for f in files}
+    first = files[0].stem
+    problems = [line for lang in languages if lang != first
+                for line in text_problems(names[first], languages[first], names[lang], languages[lang])]
+    if problems:
+        raise PageError(problems)
+    folders = {lang: "".join(f"{part}/" for part in PurePosixPath(t["folder"]).parts) for lang, t in languages.items()}
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(site / TEMPLATES), undefined=jinja2.StrictUndefined,
+                             trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    pages = {}
+    for lang, t in languages.items():
+        for page in t["pages"]:
+            context = {"t": t, "page": page, "lang": lang, "root": "../" * folders[lang].count("/"),
+                       "folders": folders,
+                       "translated": any(page in o["pages"] for other, o in languages.items() if other != lang)}
+            if isinstance(t.get(page), dict):
+                context["p"] = t[page]
+            try:
+                pages[f"{folders[lang]}{page}.html"] = env.get_template(f"{page}.html").render(context)
+            except jinja2.TemplateError as e:
+                raise PageError([f"{_template_line(e, site)}: {e.message} (rendering {page} with {names[lang]})"]) \
+                    from None
+    return pages
+
+
 # --- dist/ ------------------------------------------------------------------------------
 
 
@@ -136,15 +245,21 @@ def fill_db_url(looper_js: str, location: str) -> str:
     return looper_js.replace(DB_URL, f'const dbUrl = "{encoded}", extractDb = atob;')
 
 
-def assemble(site: Path, files: list[str], dist: Path, location: str, db_json: Path,
+def assemble(site: Path, files: list[str], pages: dict[str, str], dist: Path, location: str, db_json: Path,
              plots: list[Path]) -> None:
     """Write dist/ from scratch (in a temporary folder first, so a failure leaves the old one)."""
+    both = sorted(set(files) & set(pages))
+    if both:
+        raise PageError([f"{rel}: both a file of the website clone and a page of its {TEMPLATES}/" for rel in both])
     tmp = dist.with_name(dist.name + ".tmp")
     if tmp.exists():
         shutil.rmtree(tmp)
     for rel in files:
         (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(site / rel, tmp / rel)
+    for rel, html in pages.items():
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / rel).write_text(html, encoding="utf-8")
     looper = tmp / LOOPER
     looper.write_text(fill_db_url(looper.read_text(encoding="utf-8"), location), encoding="utf-8")
     target = tmp / location

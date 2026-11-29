@@ -256,7 +256,7 @@ def cmd_deploy(args) -> int:
         return 1
     print(ok(f"{config.rel(db_json)} is up to date"))
 
-    files = deploy.site_files(site)
+    files = deploy.website_files(site)
     problems = deploy.stream_references(site, files, albums)
     if problems:
         for p in problems:
@@ -270,10 +270,18 @@ def cmd_deploy(args) -> int:
         print(warn(f"no plots in {config.rel(config.PLOTS)}/: {deploy.STATS}/ keeps the website's images "
                    f"(datafactory plots draws them)"))
     try:
-        deploy.assemble(site, files, dist, location, db_json, plots)
+        pages = deploy.render_pages(site)
+        deploy.assemble(site, files, pages, dist, location, db_json, plots)
+    except deploy.PageError as e:
+        for p in e.problems:
+            print(fail(p))
+        print(fail(f"deploy stopped: the website's pages can't be made from its {deploy.TEMPLATES}/ and "
+                   f"{deploy.TEXTS}/"))
+        return 1
     except deploy.DeployError as e:
         raise SystemExit(str(e)) from None
-    print(ok(f"wrote {config.rel(dist)}/: the website ({config.rel(site)}), the DB"
+    print(ok(f"wrote {config.rel(dist)}/: the website ({config.rel(site)}"
+             + (f", {len(pages)} pages from its {deploy.TEMPLATES}/" if pages else "") + "), the DB"
              + (f" and {len(plots)} plots" if plots else "")))
 
     current = deploy.snapshot(dist, skip_root=())

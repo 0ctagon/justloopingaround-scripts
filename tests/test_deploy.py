@@ -196,3 +196,130 @@ def test_server_compares_with_a_copy_of_the_server(project, site, tmp_path, caps
 
     assert deploy("--server", str(tmp_path / "nowhere")) == 2
     assert "✗ --server: not a folder: " in capsys.readouterr().err
+
+
+BASE = """\
+<html lang="{{ lang }}"><title>{% block title %}{{ p.title }}{% endblock %}</title>
+<link href="{{ root }}css/site.css">
+<nav>{% for name in t.menu.order if name != page %}<a href="{{ name }}">{{ t.menu[name] }}</a>{% endfor %}\
+{% if translated %} | <a href="{{ root }}{{ folders[t.menu.other] }}">{{ t.menu[t.menu.other] }}</a>{% endif %}</nav>
+{% block content %}{% endblock %}
+</html>
+"""
+INDEX = """\
+{% extends "base.html" %}
+{% block content %}<h1>{{ p.heading }}</h1><p>{{ t.footer.thanks }}</p>{% endblock %}
+"""
+NEWS = """\
+{% extends "base.html" %}
+{% block title %}News{% endblock %}
+{% block content %}<h1>News</h1>{% endblock %}
+"""
+EN = """\
+folder: .
+pages: [index, news]
+menu:
+  order: [index, news]
+  other: fr
+  index: Loops
+  news: News
+  fr: FR
+  en: EN
+index:
+  title: Loops
+  heading: Every loop
+footer:
+  thanks: Thanks for listening
+"""
+FR = """\
+folder: fr
+pages: [index]
+menu:
+  order: [index, news]
+  other: en
+  index: Boucles
+  news: Nouvelles
+  fr: FR
+  en: EN
+index:
+  title: Boucles
+  heading: Toutes les boucles
+footer:
+  thanks: Merci d'écouter
+"""
+
+
+@pytest.fixture
+def pages(site):
+    """The fictional clone's pages from templates: index in English and French, news in English only."""
+    (site / "index.html").unlink()
+    for rel, text in {"templates/base.html": BASE, "templates/index.html": INDEX, "templates/news.html": NEWS,
+                      "text/en.yaml": EN, "text/fr.yaml": FR}.items():
+        (site / rel).parent.mkdir(parents=True, exist_ok=True)
+        (site / rel).write_text(text, encoding="utf-8")
+    cli.main(["build"])
+    return site
+
+
+def test_pages_are_rendered_in_each_language(project, pages, capsys):
+    capsys.readouterr()
+    assert deploy() == 0
+    dist = project.root / "dist"
+    assert files(dist) == [DB_PATH, "fr/index.html", "img/stats/old_plot.png", "img/stats/rank_nsong.png",
+                           "index.html", "js/looper.js", "js/pedal.js", "news.html"]  # no templates/, no text/
+    assert (dist / "index.html").read_text(encoding="utf-8") == (
+        '<html lang="en"><title>Loops</title>\n<link href="css/site.css">\n'
+        '<nav><a href="news">News</a> | <a href="fr/">FR</a></nav>\n'
+        "<h1>Every loop</h1><p>Thanks for listening</p></html>\n")
+    assert (dist / "fr" / "index.html").read_text(encoding="utf-8") == (
+        '<html lang="fr"><title>Boucles</title>\n<link href="../css/site.css">\n'
+        '<nav><a href="news">Nouvelles</a> | <a href="../">EN</a></nav>\n'
+        "<h1>Toutes les boucles</h1><p>Merci d'écouter</p></html>\n")
+    news = (dist / "news.html").read_text(encoding="utf-8")
+    assert "<title>News</title>" in news and '<nav><a href="index">Loops</a></nav>' in news  # English only
+    assert "3 pages from its templates/" in capsys.readouterr().out
+
+
+def stopped(capsys) -> str:
+    out = capsys.readouterr().out
+    assert "✗ deploy stopped: the website's pages can't be made from its templates/ and text/\n" in out
+    return out
+
+
+def test_refuses_a_text_that_one_language_lacks(project, pages, capsys):
+    (pages / "text" / "fr.yaml").write_text(FR.replace("footer:\n  thanks: Merci d'écouter\n", "footer: {}\n"),
+                                            encoding="utf-8")
+    capsys.readouterr()
+    assert deploy() == 1
+    assert "✗ text/fr.yaml has no footer.thanks (text/en.yaml has it)\n" in stopped(capsys)
+    assert not (project.root / "dist").exists()
+
+
+def test_refuses_texts_in_another_order(project, pages, capsys):
+    swapped = FR.replace("  title: Boucles\n  heading: Toutes les boucles\n",
+                         "  heading: Toutes les boucles\n  title: Boucles\n")
+    (pages / "text" / "fr.yaml").write_text(swapped, encoding="utf-8")
+    capsys.readouterr()
+    assert deploy() == 1
+    assert ("✗ text/fr.yaml: index.heading comes where text/en.yaml has index.title "
+            "(the text files keep their keys in the same order)\n") in stopped(capsys)
+
+
+def test_refuses_a_text_that_no_language_has(project, pages, capsys):
+    (pages / "templates" / "index.html").write_text(INDEX.replace("p.heading", "p.subtitle"), encoding="utf-8")
+    capsys.readouterr()
+    assert deploy() == 1
+    assert ("✗ templates/index.html:2: 'dict object' has no attribute 'subtitle' (rendering index with "
+            "text/en.yaml)\n") in stopped(capsys)
+
+
+def test_refuses_a_page_without_template_and_a_page_that_is_also_a_file(project, pages, capsys):
+    (pages / "text" / "fr.yaml").write_text(FR.replace("pages: [index]", "pages: [index, blog]"), encoding="utf-8")
+    capsys.readouterr()
+    assert deploy() == 1
+    assert "✗ text/fr.yaml: no templates/blog.html for the page blog\n" in stopped(capsys)
+
+    (pages / "text" / "fr.yaml").write_text(FR, encoding="utf-8")
+    (pages / "news.html").write_text("<h1>old news</h1>\n", encoding="utf-8")
+    assert deploy() == 1
+    assert "✗ news.html: both a file of the website clone and a page of its templates/\n" in stopped(capsys)

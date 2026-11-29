@@ -13,6 +13,7 @@ dependencies = [
     "plothist",
     "yt-dlp",              # thumbnails, downloads (YouTube and Twitch)
     "mutagen",             # downloads: mp3 tags
+    "jinja2",              # deploy: the website's pages
     "fastapi>=0.165.0",    # studio: local web app
     "uvicorn>=0.54.0",
 ]
