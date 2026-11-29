@@ -113,6 +113,16 @@ def test_refuses_streams_and_songs_of_the_site_that_db_does_not_have(project, si
     assert not (project.root / "dist").exists()
 
 
+def test_refuses_a_hall_of_fame_entry_whose_song_its_stream_does_not_have(project, site, capsys):
+    """A hall of fame entry has no start time: the site opens the stream at the start of its song."""
+    project.write("20250401_twitch-time", stream(title="TWITCH TIME", date=dt.date(2025, 4, 1), urls=[TWITCH],
+                                                 songs=[song(name="Lower")]))
+    cli.main(["build"])
+    capsys.readouterr()
+    assert deploy() == 1
+    assert "✗ js/pedal.js:8: no song 'Low' in 20250401_twitch-time\n" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("settings, message", [
     ({"db_location": None}, "db_location in config.local.yaml names a Python file that sets database = "),
     ({"db_location": "nowhere.py"}, "db_location in config.local.yaml names a Python file"),
