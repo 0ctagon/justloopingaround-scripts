@@ -30,6 +30,7 @@ uv run datafactory check            # validate db/*.yaml, list every problem wit
 uv run datafactory check --fix      # go through the problems one by one, write the answers
 uv run datafactory build            # check, then write out/db.json, print stats and changes
 uv run datafactory deploy           # fill dist/ (website + out/db.json + plots), list the files to upload
+                                    #   the pages are rendered from the website's templates/ and text/
 uv run datafactory deploy --uploaded  # after the upload: the next deploy lists only what changed since
 uv run datafactory plots            # statistics plots into plots/
 uv run datafactory download STREAM  # download a stream, cut it into one mp3 per song
@@ -54,7 +55,7 @@ uv run datafactory deploy           # fills dist/, lists the files to upload, in
 uv run python -m http.server -d dist 8000   # optional: try it at http://localhost:8000 (add .html to page URLs, e.g. /tierlist.html)
 ```
 
-1. Upload. `deploy` prints a numbered *to upload* list of paths inside `dist/`. In the FTP client, copy each one from `dist/` to the same path on the server, replacing the old file, from top to bottom. The order keeps the live site working during the upload: the DB file comes first, then the scripts that read it.
+1. Upload. `deploy` prints a numbered *to upload* list of paths inside `dist/`. In the FTP client, copy each one from `dist/` to the same path on the server, replacing the old file, from top to bottom. The order keeps the live site working during the upload: the DB file comes first, then the scripts that read it, and the pages last. The pages link to each script, stylesheet and image with `?v=` and the start of its SHA-256, so browsers fetch a changed file at once; a new DB therefore also changes `js/looper.js`, which names it, and the pages that load that script.
 2. Check the live site in a private window (no cached files).
 3. Delete old files. If the `deploy` output has an *on the server, not in dist/* section (files that are no longer part of the site, e.g. a file removed from the website clone), delete those paths on the server. No section: nothing to delete. Running `deploy` again prints the same lists.
 4. Record the upload (after it, `deploy` compares with this state and the lists above are gone):
